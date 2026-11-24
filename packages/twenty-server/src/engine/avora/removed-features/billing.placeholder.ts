@@ -1,12 +1,12 @@
 import { Injectable } from '@nestjs/common';
 
-import { failClosed } from 'src/engine/avora/removed-features/fail-closed.util';
 import { RemovedFeatureError } from 'src/engine/avora/removed-features/removed-feature.error';
 
 // Billing, credits and plans are not part of this distribution: they are
-// handled outside the application. Each placeholder below answers only the
-// questions open-source callers ask, with the answer that grants nothing;
-// any other member refuses (see fail-closed.util).
+// handled outside the application. Each placeholder declares exactly the
+// members open-source callers use, and answers each with what grants
+// nothing or refuses. There are no index signatures, so a new caller of an
+// undeclared member fails to compile instead of reading undefined.
 
 export const NO_BILLING_SUBSCRIPTION = 'NO_BILLING_SUBSCRIPTION' as const;
 
@@ -23,10 +23,6 @@ export enum BillingEntitlementKey {
 
 @Injectable()
 export class BillingService {
-  constructor() {
-    return failClosed(this, 'Billing');
-  }
-
   // Callers run their billing branch only when this is true.
   isBillingEnabled(): boolean {
     return false;
@@ -64,10 +60,6 @@ export class BillingService {
 
 @Injectable()
 export class BillingUsageService {
-  constructor() {
-    return failClosed(this, 'BillingUsage');
-  }
-
   // No credits exist, so credit-gated features are unavailable.
   async hasAvailableCredits(_workspaceId: string): Promise<boolean> {
     return false;
@@ -90,10 +82,6 @@ export class BillingUsageService {
 // Reached only when the IS_BILLING_ENABLED setting is on; every member refuses.
 @Injectable()
 export class BillingSubscriptionService {
-  constructor() {
-    return failClosed(this, 'BillingSubscription');
-  }
-
   async cancelSubscription(_workspaceId: string): Promise<never> {
     throw new RemovedFeatureError('BillingSubscription', 'cancelSubscription');
   }
