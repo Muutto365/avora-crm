@@ -16,8 +16,8 @@ import { type LimitKind } from 'src/engine/core-modules/usage-limit/types/limit-
 import { type LimitValueType } from 'src/engine/core-modules/usage-limit/types/limit-value-type.type';
 import { type SpenderType } from 'src/engine/core-modules/usage-limit/types/spender-type.type';
 import { nullableBigintColumnTransformer } from 'src/engine/core-modules/usage-limit/utils/nullable-bigint-column-transformer.util';
-import { UsageOperationType } from 'src/engine/core-modules/usage/enums/usage-operation-type.enum';
-import { UsageResourceType } from 'src/engine/core-modules/usage/enums/usage-resource-type.enum';
+import { UsageOperationType } from 'src/engine/avora/usage/usage-types';
+import { UsageResourceType } from 'src/engine/avora/usage/usage-types';
 import { WorkspaceRelatedEntity } from 'src/engine/workspace-manager/types/workspace-related-entity';
 
 @Unique('UQ_USAGE_LIMIT_SCOPE', [

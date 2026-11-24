@@ -24,9 +24,7 @@ import {
   AppTokenType,
 } from 'src/engine/core-modules/app-token/app-token.entity';
 import { ApplicationService } from 'src/engine/core-modules/application/application.service';
-import { BillingCreditGrantType } from 'src/engine/core-modules/billing/enums/billing-credit-grant-type.enum';
-import { BillingCreditService } from 'src/engine/core-modules/billing/services/billing-credit.service';
-import { BillingService } from 'src/engine/core-modules/billing/services/billing.service';
+import { BillingService } from 'src/engine/avora/removed-features/billing.placeholder';
 import {
   AuthException,
   AuthExceptionCode,
@@ -51,7 +49,7 @@ import {
   type SignInUpNewUserPayload,
 } from 'src/engine/core-modules/auth/types/signInUp.type';
 import { SubdomainManagerService } from 'src/engine/core-modules/domain/subdomain-manager/services/subdomain-manager.service';
-import { EnterprisePlanService } from 'src/engine/core-modules/enterprise/services/enterprise-plan.service';
+import { EnterprisePlanService } from 'src/engine/avora/removed-features/enterprise-plan.placeholder';
 import { FileCorePictureService } from 'src/engine/core-modules/file/file-core-picture/services/file-core-picture.service';
 import { MetricsService } from 'src/engine/core-modules/metrics/metrics.service';
 import { MetricsKeys } from 'src/engine/core-modules/metrics/types/metrics-keys.type';
@@ -96,7 +94,6 @@ export class SignInUpService {
     private readonly fileCorePictureService: FileCorePictureService,
     private readonly enterprisePlanService: EnterprisePlanService,
     private readonly eventLogEmitterService: EventLogEmitterService,
-    private readonly billingCreditService: BillingCreditService,
     private readonly billingService: BillingService,
     @InjectDataSource()
     private readonly dataSource: DataSource,
@@ -243,27 +240,6 @@ export class SignInUpService {
       roleId: params.invitation.context?.roleId,
     });
 
-    if (
-      params.invitation.type === AppTokenType.OnboardingInvitationToken &&
-      params.userData.type === 'newUserWithPicture'
-    ) {
-      try {
-        await this.billingCreditService.grantCredits({
-          workspaceId: invitationValidation.workspace.id,
-          amountMicro: this.twentyConfigService.get(
-            'ONBOARDING_INVITE_TEAM_CREDITS_REWARD_PER_USER',
-          ),
-          type: BillingCreditGrantType.ONBOARDING_REWARD,
-          reason: 'Onboarding reward: invited teammate signed up',
-          idempotencyKey: `onboarding-invite-team:${invitationValidation.workspace.id}:${updatedUser.id}`,
-        });
-      } catch (error) {
-        this.logger.error(
-          `Failed to credit onboarding invite reward for workspace ${invitationValidation.workspace.id}`,
-          error,
-        );
-      }
-    }
 
     await this.workspaceInvitationService.invalidateWorkspaceInvitation(
       invitationValidation.workspace.id,

@@ -1,0 +1,133 @@
+name: Build and boot
+
+# Typechecks and builds the server and shared packages, then boots the
+# server against an empty database and runs the end-to-end boot checks
+# (.github/scripts/boot-test.mjs).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NX_DAEMON: "false"
+  NX_NO_CLOUD: "true"
+  YARN_NPM_REGISTRY_SERVER: https://registry.npmjs.org
+
+jobs:
+  build-and-boot:
+    name: Typecheck, build and boot
+    # The privileged fallback set, opted into per job. Under the default
+    # sandboxed runners the dependency install never completes: the runner
+    # was lost about twelve minutes in, three times.
+    runs-on: mira-ci-privileged
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16@sha256:fe03a7605299a34ddf5e4f285dff78c3d7190a576b3c6b46f2fcff69f4bffd54
+        env:
+          POSTGRES_PASSWORD: boot
+          POSTGRES_DB: twenty
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      valkey:
+        image: valkey/valkey:8@sha256:5032c4dd7abe08d6fd9382054608183e2bf1f7e3895ef619b8784698454325f7
+        ports:
+          - 6379:6379
+    env:
+      PG_DATABASE_URL: postgres://postgres:boot@localhost:5432/twenty
+      REDIS_URL: redis://localhost:6379
+      APP_SECRET: ci-boot-test-only-0123456789abcdef0123456789
+      ENCRYPTION_KEY: ci-boot-test-only-encryption-key-0123456789abcdef0123456789
+      SERVER_URL: http://localhost:3000
+      FRONTEND_URL: http://localhost:3001
+      IS_MULTIWORKSPACE_ENABLED: "true"
+      DEFAULT_SUBDOMAIN: app
+      IS_WORKSPACE_CREATION_LIMITED_TO_SERVER_ADMINS: "false"
+      AUTH_PASSWORD_ENABLED: "true"
+      STORAGE_TYPE: local
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .nvmrc
+
+      # The repository's own Yarn release, run directly: Corepack would
+      # fetch Yarn from a host the runners cannot reach. Only the server's
+      # workspaces are installed, and the cache is dropped afterwards: the
+      # runner's work area counts against its memory limit.
+      - name: Install dependencies
+        run: >-
+          node .yarn/releases/yarn-4.13.0.cjs workspaces focus twenty
+          twenty-server twenty-emails twenty-shared twenty-client-sdk
+          create-twenty-app &&
+          node .yarn/releases/yarn-4.13.0.cjs cache clean --all
+
+      - name: Build libraries
+        run: npx nx run-many -t build -p twenty-shared twenty-emails twenty-client-sdk
+
+      - name: Typecheck twenty-shared
+        working-directory: packages/twenty-shared
+        run: npx tsgo -p tsconfig.json --noEmit --singleThreaded
+
+      # tsconfig.ci.json is tsconfig.json without the one script that needs
+      # the SDK build, which is not installed here.
+      - name: Typecheck twenty-server
+        working-directory: packages/twenty-server
+        run: npx tsgo -p tsconfig.ci.json --noEmit --singleThreaded
+
+      - name: Build twenty-server
+        working-directory: packages/twenty-server
+        run: >-
+          npx nest build --path ./tsconfig.build.json &&
+          mkdir -p dist/assets/twenty-client-sdk &&
+          cp ../twenty-client-sdk/package.json dist/assets/twenty-client-sdk/ &&
+          cp -r ../twenty-client-sdk/dist dist/assets/twenty-client-sdk/dist
+
+      - name: Migrate an empty database
+        working-directory: packages/twenty-server
+        env:
+          NODE_ENV: production
+        run: >-
+          node dist/database/scripts/setup-db.js &&
+          node dist/command/command run-instance-commands --force --include-slow &&
+          node dist/command/command upgrade &&
+          node dist/command/command cache:flush
+
+      - name: Start the server
+        working-directory: packages/twenty-server
+        env:
+          NODE_ENV: production
+        run: |
+          nohup node dist/main > "$RUNNER_TEMP/server.log" 2>&1 &
+          for attempt in $(seq 1 60); do
+            if curl -sf http://localhost:3000/healthz > /dev/null; then
+              echo "server is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          tail -100 "$RUNNER_TEMP/server.log"
+          exit 1
+
+      - name: Boot checks
+        run: node .github/scripts/boot-test.mjs
+
+      - name: Server log
+        if: always()
+        run: tail -200 "$RUNNER_TEMP/server.log" || true

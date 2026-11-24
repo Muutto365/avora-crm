@@ -1,6 +1,6 @@
 import { HttpStatus } from '@nestjs/common';
 
-import { UsageResourceType } from 'src/engine/core-modules/usage/enums/usage-resource-type.enum';
+import { UsageResourceType } from 'src/engine/avora/usage/usage-types';
 import { UsageLimitHttpException } from 'src/engine/core-modules/usage-limit/exceptions/usage-limit-http.exception';
 import {
   UsageLimitException,

@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/engine/metadata-modules/front-component/constants/seed-project",
+    "scripts/build-seed-front-components.ts"
+  ]
+}

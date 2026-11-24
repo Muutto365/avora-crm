@@ -15,8 +15,8 @@ import { LIMIT_KINDS } from 'src/engine/core-modules/usage-limit/constants/limit
 import { SPENDER_TYPES } from 'src/engine/core-modules/usage-limit/constants/spender-types.constant';
 import { type LimitKind } from 'src/engine/core-modules/usage-limit/types/limit-kind.type';
 import { type SpenderType } from 'src/engine/core-modules/usage-limit/types/spender-type.type';
-import { UsageOperationType } from 'src/engine/core-modules/usage/enums/usage-operation-type.enum';
-import { UsageResourceType } from 'src/engine/core-modules/usage/enums/usage-resource-type.enum';
+import { UsageOperationType } from 'src/engine/avora/usage/usage-types';
+import { UsageResourceType } from 'src/engine/avora/usage/usage-types';
 
 @InputType()
 export class UpsertUsageLimitInput {

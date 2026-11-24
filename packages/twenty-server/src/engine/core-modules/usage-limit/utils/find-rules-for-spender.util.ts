@@ -1,6 +1,6 @@
 import { type FlatUsageLimit } from 'src/engine/core-modules/usage-limit/types/flat-usage-limit.type';
 import { type Spender } from 'src/engine/core-modules/usage-limit/types/spender.type';
-import { type UsageOperationType } from 'src/engine/core-modules/usage/enums/usage-operation-type.enum';
+import { type UsageOperationType } from 'src/engine/avora/usage/usage-types';
 
 // A rule naming the spender and a rule left open to every spender of that type
 // produce two different buckets, so both apply rather than the narrower one

@@ -21,8 +21,9 @@ import { FieldPermissionEntity } from 'src/engine/metadata-modules/object-permis
 import { ObjectPermissionEntity } from 'src/engine/metadata-modules/object-permission/object-permission.entity';
 import { RolePermissionFlagEntity } from 'src/engine/metadata-modules/role-permission-flag/role-permission-flag.entity';
 import { RoleEntity } from 'src/engine/metadata-modules/role/role.entity';
-import { RowLevelPermissionPredicateGroupEntity } from 'src/engine/metadata-modules/row-level-permission-predicate/entities/row-level-permission-predicate-group.entity';
-import { RowLevelPermissionPredicateEntity } from 'src/engine/metadata-modules/row-level-permission-predicate/entities/row-level-permission-predicate.entity';
+import { RowLevelPermissionPredicateGroupEntity } from 'src/engine/avora/row-level-permission/entities/row-level-permission-predicate-group.entity';
+import { RowLevelPermissionPredicateEntity } from 'src/engine/avora/row-level-permission/entities/row-level-permission-predicate.entity';
+import { RemovedFeatureError } from 'src/engine/avora/removed-features/removed-feature.error';
 import { InjectWorkspaceScopedRepository } from 'src/engine/twenty-orm/workspace-scoped-repository/inject-workspace-scoped-repository.decorator';
 import { WorkspaceScopedRepository } from 'src/engine/twenty-orm/workspace-scoped-repository/workspace-scoped-repository';
 import { WorkspaceCache } from 'src/engine/workspace-cache/decorators/workspace-cache.decorator';
@@ -101,16 +102,15 @@ export class WorkspaceRolesPermissionsCacheService extends WorkspaceCacheProvide
         entities: fieldPermissions,
         foreignKey: 'roleId',
       });
-    const rowLevelPermissionPredicatesByRoleId =
-      regroupEntitiesByRelatedEntityId<'rowLevelPermissionPredicate'>({
-        entities: rowLevelPermissionPredicates,
-        foreignKey: 'roleId',
-      });
-    const rowLevelPermissionPredicateGroupsByRoleId =
-      regroupEntitiesByRelatedEntityId<'rowLevelPermissionPredicateGroup'>({
-        entities: rowLevelPermissionPredicateGroups,
-        foreignKey: 'roleId',
-      });
+
+    // This distribution cannot evaluate row-level predicates. Refuse rather
+    // than compute permissions that silently ignore them.
+    if (
+      rowLevelPermissionPredicates.length > 0 ||
+      rowLevelPermissionPredicateGroups.length > 0
+    ) {
+      throw new RemovedFeatureError('RowLevelPermission', 'existingRows');
+    }
 
     const permissionsByRoleId: ObjectsPermissionsByRoleId = {};
 
@@ -120,10 +120,6 @@ export class WorkspaceRolesPermissionsCacheService extends WorkspaceCacheProvide
       const roleRolePermissionFlags =
         rolePermissionFlagsByRoleId.get(role.id) ?? [];
       const roleFieldPermissions = fieldPermissionsByRoleId.get(role.id) ?? [];
-      const roleRowLevelPermissionPredicates =
-        rowLevelPermissionPredicatesByRoleId.get(role.id) ?? [];
-      const roleRowLevelPermissionPredicateGroups =
-        rowLevelPermissionPredicateGroupsByRoleId.get(role.id) ?? [];
 
       const objectRecordsPermissions: ObjectsPermissions = {};
 
@@ -231,16 +227,8 @@ export class WorkspaceRolesPermissionsCacheService extends WorkspaceCacheProvide
           canSoftDeleteObjectRecords: canSoftDelete,
           canDestroyObjectRecords: canDestroy,
           restrictedFields,
-          rowLevelPermissionPredicates: roleRowLevelPermissionPredicates.filter(
-            (rowLevelPermissionPredicate) =>
-              rowLevelPermissionPredicate.objectMetadataId === objectMetadataId,
-          ),
-          rowLevelPermissionPredicateGroups:
-            roleRowLevelPermissionPredicateGroups.filter(
-              (rowLevelPermissionPredicateGroup) =>
-                rowLevelPermissionPredicateGroup.objectMetadataId ===
-                objectMetadataId,
-            ),
+          rowLevelPermissionPredicates: [],
+          rowLevelPermissionPredicateGroups: [],
         };
       }
 

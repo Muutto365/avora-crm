@@ -1,7 +1,7 @@
 import { type CounterScope } from 'src/engine/core-modules/usage-limit/types/counter-scope.type';
 import { type SpenderType } from 'src/engine/core-modules/usage-limit/types/spender-type.type';
-import { type UsageOperationType } from 'src/engine/core-modules/usage/enums/usage-operation-type.enum';
-import { type UsageResourceType } from 'src/engine/core-modules/usage/enums/usage-resource-type.enum';
+import { type UsageOperationType } from 'src/engine/avora/usage/usage-types';
+import { type UsageResourceType } from 'src/engine/avora/usage/usage-types';
 
 const ABSENT = '-';
 const SERVER_SCOPE = 'server';

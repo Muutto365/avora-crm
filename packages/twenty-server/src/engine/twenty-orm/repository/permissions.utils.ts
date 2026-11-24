@@ -139,11 +139,9 @@ export const validateOperationIsPermittedOrThrow = ({
       });
 
       if (updatedColumns.length > 0) {
-        const rlsFieldMetadataIds = new Set(
-          permissionsForEntity.rowLevelPermissionPredicates.map(
-            (predicate) => predicate.fieldMetadataId,
-          ),
-        );
+        // Row-level permissions are not part of this distribution, so no
+        // field is constrained by a predicate.
+        const rlsFieldMetadataIds = new Set<string>();
 
         const updatedColumnsWithoutRlsFields = updatedColumns.filter(
           (column) =>
