@@ -131,3 +131,45 @@ jobs:
       - name: Server log
         if: always()
         run: tail -200 "$RUNNER_TEMP/server.log" || true
+
+  web-client:
+    name: Typecheck and build the web client
+    # Same fallback runner set as the server job (the install does not
+    # finish on the sandboxed set). The build itself needs a 1.5 GB heap
+    # locally; 2 GB leaves headroom.
+    runs-on: mira-ci-privileged
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install dependencies
+        run: >-
+          node .yarn/releases/yarn-4.13.0.cjs workspaces focus twenty
+          twenty-front twenty-ui twenty-shared twenty-sdk twenty-client-sdk
+          twenty-front-component-renderer &&
+          node .yarn/releases/yarn-4.13.0.cjs cache clean --all
+
+      - name: Build libraries
+        run: >-
+          npx nx run-many -t build -p twenty-shared twenty-client-sdk
+          twenty-ui twenty-sdk twenty-front-component-renderer
+
+      - name: Typecheck twenty-sdk
+        working-directory: packages/twenty-sdk
+        run: npx tsgo -p tsconfig.json --noEmit --singleThreaded
+
+      - name: Typecheck twenty-front
+        working-directory: packages/twenty-front
+        run: npx tsgo -p tsconfig.json --noEmit --singleThreaded
+
+      - name: Build twenty-front
+        working-directory: packages/twenty-front
+        env:
+          NODE_OPTIONS: --max-old-space-size=2048
+        run: npx nx run twenty-front:lingui:compile && npx vite build

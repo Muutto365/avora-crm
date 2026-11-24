@@ -28,12 +28,6 @@ import { MainAppLayoutWithSidePanel } from '@/ui/layout/page/components/MainAppL
 import { Verify } from '~/pages/onboarding/Verify';
 import { lazyWithPreload } from '~/utils/lazyWithPreload';
 
-const WorkflowCoreIndexPage = lazy(() =>
-  import('~/pages/object-core/WorkflowCoreIndexPage').then((module) => ({
-    default: module.WorkflowCoreIndexPage,
-  })),
-);
-
 const RecordIndexPage = lazy(() =>
   import('~/pages/object-record/RecordIndexPage').then((module) => ({
     default: module.RecordIndexPage,
@@ -151,13 +145,11 @@ const preloadOnboardingPages = () => {
 type CreateWorkspaceAppRouterArgs = {
   isFunctionSettingsEnabled?: boolean;
   isAdminPageEnabled?: boolean;
-  isWorkflowCoreIndexPageEnabled?: boolean;
 };
 
 const createWorkspaceAppRouter = ({
   isFunctionSettingsEnabled,
   isAdminPageEnabled,
-  isWorkflowCoreIndexPageEnabled,
 }: CreateWorkspaceAppRouterArgs) =>
   createBrowserRouter(
     createRoutesFromElements(
@@ -168,16 +160,7 @@ const createWorkspaceAppRouter = ({
         <Route element={<MinimalMetadataGate />}>
           <Route element={<DefaultLayout />}>
             <Route element={<MainAppLayoutWithSidePanel />}>
-              {isWorkflowCoreIndexPageEnabled && (
-                <Route
-                  path={AppPath.WorkflowCoreIndexPage}
-                  element={
-                    <LazyRoute>
-                      <WorkflowCoreIndexPage />
-                    </LazyRoute>
-                  }
-                />
-              )}
+              {/* Workflows are disabled in this distribution. */}
               <Route
                 path={indexAppPath.getIndexAppPath()}
                 element={<RecordIndexSkeletonLoader />}
@@ -375,18 +358,15 @@ const createWorkspaceAppRouter = ({
 export const useCreateWorkspaceAppRouter = ({
   isFunctionSettingsEnabled,
   isAdminPageEnabled,
-  isWorkflowCoreIndexPageEnabled,
 }: CreateWorkspaceAppRouterArgs) =>
   useMemo(
     () =>
       createWorkspaceAppRouter({
         isFunctionSettingsEnabled,
         isAdminPageEnabled,
-        isWorkflowCoreIndexPageEnabled,
       }),
     [
       isFunctionSettingsEnabled,
       isAdminPageEnabled,
-      isWorkflowCoreIndexPageEnabled,
     ],
   );
