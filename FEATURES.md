@@ -20,6 +20,21 @@ marked *to decide* are not settled yet.
 | Apps and logic functions | Installed apps and their logic functions keep working |
 | Roles, object and field permissions | Row-level permissions are not included (see Removed) |
 
+## Interface analytics
+
+The web client reports page views to the organisation's interface analytics
+ingest, the same contract its other product interfaces use:
+- page views and a per-load session start;
+- routes as templates (`/object/:objectNameSingular/:objectRecordId`), never
+  ids, names or other values;
+- no session id and nothing stored on the device (the ingest derives the
+  session);
+- no third-party calls.
+
+It is off unless the server sets `INTERFACE_ANALYTICS_URL` (the ingest's
+base address) and optionally `INTERFACE_ANALYTICS_SITE_ENV`. The ingest must
+accept the CRM's origin. Upstream's own product-analytics calls are removed.
+
 ## Disabled
 
 | Feature | How | Handled instead by |

@@ -49,4 +49,27 @@ describe('generateFrontConfig', () => {
 
     expect(getInjectedEnv()).toBe('{}');
   });
+
+  it('passes only the interface analytics settings, and only when set', () => {
+    process.env.SERVER_URL = 'http://x.com';
+    process.env.APP_SECRET = 'must-not-leak';
+    process.env.INTERFACE_ANALYTICS_URL = 'https://ingest.example';
+    process.env.INTERFACE_ANALYTICS_SITE_ENV = 'production';
+
+    generateFrontConfig();
+
+    expect(getInjectedEnv()).toBe(
+      '{"INTERFACE_ANALYTICS_URL":"https://ingest.example","INTERFACE_ANALYTICS_SITE_ENV":"production"}',
+    );
+  });
+
+  it('cannot close the script element from a setting', () => {
+    process.env.INTERFACE_ANALYTICS_URL = 'https://x/</script><script>';
+
+    generateFrontConfig();
+
+    const writtenContent = mockedFs.writeFileSync.mock.calls[0][1] as string;
+
+    expect(writtenContent).not.toContain('</script><script>');
+  });
 });

@@ -2,7 +2,7 @@ import { StrictMode } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 
 import { AgentChatProvider } from '@/ai/components/AgentChatProvider';
-import { TrackPageViewEffect } from '@/analytics/components/TrackPageViewEffect';
+import { TrackInterfacePageViewEffect } from '@/avora/interface-analytics/TrackInterfacePageViewEffect';
 import { SharedAppProviders } from '@/app/components/SharedAppProviders';
 import { GotoHotkeysEffectsProvider } from '@/app/effect-components/GotoHotkeysEffectsProvider';
 import { InitializeQueryParamStateEffect } from '@/app/effect-components/InitializeQueryParamStateEffect';
@@ -81,7 +81,7 @@ export const WorkspaceAppProviders = () => {
                   <MainContextStoreProvider />
                   <SupportChatEffect />
                   <InitializeQueryParamStateEffect />
-                  <TrackPageViewEffect />
+                  <TrackInterfacePageViewEffect />
                   <RequestFreshCaptchaTokenEffect />
                   <PageChangeEffect />
                   <WelcomeOverlay />
