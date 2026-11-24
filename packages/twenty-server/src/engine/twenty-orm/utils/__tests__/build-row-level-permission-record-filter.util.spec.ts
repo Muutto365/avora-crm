@@ -5,9 +5,9 @@ import { addFlatEntityToFlatEntityMapsOrThrow } from 'src/engine/metadata-module
 import { createEmptyFlatEntityMaps } from 'src/engine/metadata-modules/flat-entity/constant/create-empty-flat-entity-maps.constant';
 import { type FlatFieldMetadata } from 'src/engine/metadata-modules/flat-field-metadata/types/flat-field-metadata.type';
 import { type FlatObjectMetadata } from 'src/engine/metadata-modules/flat-object-metadata/types/flat-object-metadata.type';
-import { type FlatRowLevelPermissionPredicateGroupMaps } from 'src/engine/metadata-modules/row-level-permission-predicate/types/flat-row-level-permission-predicate-group-maps.type';
-import { type FlatRowLevelPermissionPredicateMaps } from 'src/engine/metadata-modules/row-level-permission-predicate/types/flat-row-level-permission-predicate-maps.type';
-import { buildRowLevelPermissionRecordFilter } from 'src/engine/twenty-orm/utils/build-row-level-permission-record-filter.util';
+import { type FlatRowLevelPermissionPredicateGroupMaps } from 'src/engine/avora/row-level-permission/types/flat-row-level-permission-predicate-group.type';
+import { type FlatRowLevelPermissionPredicateMaps } from 'src/engine/avora/row-level-permission/types/flat-row-level-permission-predicate.type';
+import { buildRowLevelPermissionRecordFilter } from 'src/engine/avora/row-level-permission/orm/row-level-permission-query.util';
 
 const OBJECT_ID = 'object-1';
 const FIELD_ID = 'field-1';

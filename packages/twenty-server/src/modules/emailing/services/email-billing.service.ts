@@ -1,13 +1,13 @@
 import { Injectable } from '@nestjs/common';
 
-import { NO_BILLING_SUBSCRIPTION } from 'src/engine/core-modules/billing/constants/no-billing-subscription.constant';
-import { BillingUsageService } from 'src/engine/core-modules/billing/services/billing-usage.service';
-import { BillingService } from 'src/engine/core-modules/billing/services/billing.service';
-import { USAGE_RECORDED } from 'src/engine/core-modules/usage/constants/usage-recorded.constant';
-import { UsageOperationType } from 'src/engine/core-modules/usage/enums/usage-operation-type.enum';
-import { UsageResourceType } from 'src/engine/core-modules/usage/enums/usage-resource-type.enum';
-import { UsageUnit } from 'src/engine/core-modules/usage/enums/usage-unit.enum';
-import { type UsageEvent } from 'src/engine/core-modules/usage/types/usage-event.type';
+import { NO_BILLING_SUBSCRIPTION } from 'src/engine/avora/removed-features/billing.placeholder';
+import { BillingUsageService } from 'src/engine/avora/removed-features/billing.placeholder';
+import { BillingService } from 'src/engine/avora/removed-features/billing.placeholder';
+import { USAGE_RECORDED } from 'src/engine/avora/usage/usage-types';
+import { UsageOperationType } from 'src/engine/avora/usage/usage-types';
+import { UsageResourceType } from 'src/engine/avora/usage/usage-types';
+import { UsageUnit } from 'src/engine/avora/usage/usage-types';
+import { type UsageEvent } from 'src/engine/avora/usage/usage-types';
 import { convertDollarsToBillingCredits } from 'src/engine/metadata-modules/ai/ai-billing/utils/convert-dollars-to-billing-credits.util';
 import { WorkspaceCacheService } from 'src/engine/workspace-cache/services/workspace-cache.service';
 import { WorkspaceEventEmitter } from 'src/engine/workspace-event-emitter/workspace-event-emitter';

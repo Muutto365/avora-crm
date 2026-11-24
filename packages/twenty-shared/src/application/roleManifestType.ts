@@ -1,9 +1,11 @@
 import { type SyncableEntityOptions } from '@/application/syncableEntityOptionsType';
-import {
-  type RowLevelPermissionPredicateGroupLogicalOperator,
-  type RowLevelPermissionPredicateOperand,
-  type RowLevelPermissionPredicateValue,
-} from '@/types';
+
+// Row-level permissions are not part of this distribution. The manifest keeps
+// the fields so existing apps parse, but the server refuses any role that
+// declares them.
+type RowLevelPermissionPredicateGroupLogicalOperator = string;
+type RowLevelPermissionPredicateOperand = string;
+type RowLevelPermissionPredicateValue = unknown;
 
 export type ObjectPermissionManifest = SyncableEntityOptions & {
   objectUniversalIdentifier: string;

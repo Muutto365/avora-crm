@@ -57,10 +57,10 @@ import { type FlatWebhookMaps } from 'src/engine/metadata-modules/flat-webhook/t
 import { type FlatWebhook } from 'src/engine/metadata-modules/flat-webhook/types/flat-webhook.type';
 import { type FlatLogicFunction } from 'src/engine/metadata-modules/logic-function/types/flat-logic-function.type';
 import { type NavigationMenuItemEntity } from 'src/engine/metadata-modules/navigation-menu-item/entities/navigation-menu-item.entity';
-import { type FlatRowLevelPermissionPredicateGroupMaps } from 'src/engine/metadata-modules/row-level-permission-predicate/types/flat-row-level-permission-predicate-group-maps.type';
-import { type FlatRowLevelPermissionPredicateGroup } from 'src/engine/metadata-modules/row-level-permission-predicate/types/flat-row-level-permission-predicate-group.type';
-import { type FlatRowLevelPermissionPredicateMaps } from 'src/engine/metadata-modules/row-level-permission-predicate/types/flat-row-level-permission-predicate-maps.type';
-import { type FlatRowLevelPermissionPredicate } from 'src/engine/metadata-modules/row-level-permission-predicate/types/flat-row-level-permission-predicate.type';
+import { type FlatRowLevelPermissionPredicateGroupMaps } from 'src/engine/avora/row-level-permission/types/flat-row-level-permission-predicate-group.type';
+import { type FlatRowLevelPermissionPredicateGroup } from 'src/engine/avora/row-level-permission/types/flat-row-level-permission-predicate-group.type';
+import { type FlatRowLevelPermissionPredicateMaps } from 'src/engine/avora/row-level-permission/types/flat-row-level-permission-predicate.type';
+import { type FlatRowLevelPermissionPredicate } from 'src/engine/avora/row-level-permission/types/flat-row-level-permission-predicate.type';
 import { type UniversalFlatAgent } from 'src/engine/workspace-manager/workspace-migration/universal-flat-entity/types/universal-flat-agent.type';
 import { type UniversalFlatCommandMenuItem } from 'src/engine/workspace-manager/workspace-migration/universal-flat-entity/types/universal-flat-command-menu-item.type';
 import { type UniversalFlatConnectionProvider } from 'src/engine/workspace-manager/workspace-migration/universal-flat-entity/types/universal-flat-connection-provider.type';
@@ -252,7 +252,7 @@ import {
   type UniversalCreateRowLevelPermissionPredicateGroupAction,
   type UniversalDeleteRowLevelPermissionPredicateGroupAction,
   type UniversalUpdateRowLevelPermissionPredicateGroupAction,
-} from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/builders/row-level-permission-predicate-group/types/workspace-migration-row-level-permission-predicate-group-action.type';
+} from 'src/engine/avora/row-level-permission/types/row-level-permission-migration-action.type';
 import {
   type FlatCreateRowLevelPermissionPredicateAction,
   type FlatDeleteRowLevelPermissionPredicateAction,
@@ -260,7 +260,7 @@ import {
   type UniversalCreateRowLevelPermissionPredicateAction,
   type UniversalDeleteRowLevelPermissionPredicateAction,
   type UniversalUpdateRowLevelPermissionPredicateAction,
-} from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/builders/row-level-permission-predicate/types/workspace-migration-row-level-permission-predicate-action.type';
+} from 'src/engine/avora/row-level-permission/types/row-level-permission-migration-action.type';
 import {
   type FlatCreateSkillAction,
   type FlatDeleteSkillAction,

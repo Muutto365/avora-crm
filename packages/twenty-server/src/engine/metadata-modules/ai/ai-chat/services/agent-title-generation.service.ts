@@ -7,8 +7,8 @@ import {
   generateText,
 } from 'ai';
 
-import { BillingUsageService } from 'src/engine/core-modules/billing/services/billing-usage.service';
-import { UsageOperationType } from 'src/engine/core-modules/usage/enums/usage-operation-type.enum';
+import { BillingUsageService } from 'src/engine/avora/removed-features/billing.placeholder';
+import { UsageOperationType } from 'src/engine/avora/usage/usage-types';
 import { AiBillingService } from 'src/engine/metadata-modules/ai/ai-billing/services/ai-billing.service';
 import { extractCacheCreationTokensFromSteps } from 'src/engine/metadata-modules/ai/ai-billing/utils/extract-cache-creation-tokens.util';
 import { buildAiTelemetry } from 'src/engine/metadata-modules/ai/ai-models/utils/build-ai-telemetry.util';

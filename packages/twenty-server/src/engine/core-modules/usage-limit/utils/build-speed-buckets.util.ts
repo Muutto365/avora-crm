@@ -9,8 +9,8 @@ import { buildFallbackSpeedBucket } from 'src/engine/core-modules/usage-limit/ut
 import { buildSpeedBucketKey } from 'src/engine/core-modules/usage-limit/utils/build-speed-bucket-key.util';
 import { buildSpendersFromAuthContext } from 'src/engine/core-modules/usage-limit/utils/build-spenders-from-auth-context.util';
 import { findRulesForSpender } from 'src/engine/core-modules/usage-limit/utils/find-rules-for-spender.util';
-import { type UsageOperationType } from 'src/engine/core-modules/usage/enums/usage-operation-type.enum';
-import { type UsageResourceType } from 'src/engine/core-modules/usage/enums/usage-resource-type.enum';
+import { type UsageOperationType } from 'src/engine/avora/usage/usage-types';
+import { type UsageResourceType } from 'src/engine/avora/usage/usage-types';
 
 const bucketSpecificity = (bucket: SpeedBucketRequest): number =>
   SPENDER_TYPE_SPECIFICITY[bucket.spenderType] * 2 +

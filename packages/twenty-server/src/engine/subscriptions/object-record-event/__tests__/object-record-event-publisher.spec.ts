@@ -26,14 +26,14 @@ import { type WorkspaceEventBatch } from 'src/engine/workspace-event-emitter/typ
 import { ObjectRecordEventPublisher } from 'src/engine/subscriptions/object-record-event/object-record-event-publisher';
 
 jest.mock(
-  'src/engine/twenty-orm/utils/build-row-level-permission-record-filter.util',
+  'src/engine/avora/row-level-permission/orm/row-level-permission-query.util',
   () => ({
     buildRowLevelPermissionRecordFilter: jest.fn(),
   }),
 );
 
 jest.mock(
-  'src/engine/twenty-orm/utils/is-record-matching-rls-row-level-permission-predicate.util',
+  'src/engine/avora/row-level-permission/orm/row-level-permission-query.util',
   () => ({
     isRecordMatchingRLSRowLevelPermissionPredicate: jest.fn(),
   }),
@@ -41,10 +41,10 @@ jest.mock(
 
 const {
   buildRowLevelPermissionRecordFilter,
-} = require('src/engine/twenty-orm/utils/build-row-level-permission-record-filter.util');
+} = require('src/engine/avora/row-level-permission/orm/row-level-permission-query.util');
 const {
   isRecordMatchingRLSRowLevelPermissionPredicate,
-} = require('src/engine/twenty-orm/utils/is-record-matching-rls-row-level-permission-predicate.util');
+} = require('src/engine/avora/row-level-permission/orm/row-level-permission-query.util');
 
 type MockObjectRecordEvent = {
   recordId: string;

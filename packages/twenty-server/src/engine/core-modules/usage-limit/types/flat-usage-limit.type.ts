@@ -1,5 +1,5 @@
-import { type UsageOperationType } from 'src/engine/core-modules/usage/enums/usage-operation-type.enum';
-import { type UsageResourceType } from 'src/engine/core-modules/usage/enums/usage-resource-type.enum';
+import { type UsageOperationType } from 'src/engine/avora/usage/usage-types';
+import { type UsageResourceType } from 'src/engine/avora/usage/usage-types';
 import { type LimitKind } from 'src/engine/core-modules/usage-limit/types/limit-kind.type';
 import { type LimitValueType } from 'src/engine/core-modules/usage-limit/types/limit-value-type.type';
 import { type SpenderType } from 'src/engine/core-modules/usage-limit/types/spender-type.type';

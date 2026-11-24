@@ -1,0 +1,128 @@
+name: Build and boot
+
+# Typechecks and builds the server, shared and SDK packages, then boots the
+# server against an empty database and runs the end-to-end boot checks
+# (.github/scripts/boot-test.mjs).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NX_DAEMON: "false"
+  NX_NO_CLOUD: "true"
+  YARN_NPM_REGISTRY_SERVER: https://registry.npmjs.org
+
+jobs:
+  build-and-boot:
+    name: Typecheck, build and boot
+    runs-on: mira-ci
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16@sha256:fe03a7605299a34ddf5e4f285dff78c3d7190a576b3c6b46f2fcff69f4bffd54
+        env:
+          POSTGRES_PASSWORD: boot
+          POSTGRES_DB: twenty
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      valkey:
+        image: valkey/valkey:8@sha256:5032c4dd7abe08d6fd9382054608183e2bf1f7e3895ef619b8784698454325f7
+        ports:
+          - 6379:6379
+    env:
+      PG_DATABASE_URL: postgres://postgres:boot@localhost:5432/twenty
+      REDIS_URL: redis://localhost:6379
+      APP_SECRET: ci-boot-test-only-0123456789abcdef0123456789
+      ENCRYPTION_KEY: ci-boot-test-only-encryption-key-0123456789abcdef0123456789
+      SERVER_URL: http://localhost:3000
+      FRONTEND_URL: http://localhost:3001
+      IS_MULTIWORKSPACE_ENABLED: "true"
+      DEFAULT_SUBDOMAIN: app
+      IS_WORKSPACE_CREATION_LIMITED_TO_SERVER_ADMINS: "false"
+      AUTH_PASSWORD_ENABLED: "true"
+      STORAGE_TYPE: local
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install dependencies
+        run: >-
+          corepack enable &&
+          yarn workspaces focus twenty twenty-server twenty-emails twenty-shared
+          twenty-client-sdk twenty-ui twenty-sdk twenty-front-component-renderer
+          create-twenty-app
+
+      - name: Build libraries
+        run: >-
+          npx nx run-many -t build -p twenty-shared twenty-emails
+          twenty-client-sdk twenty-ui twenty-sdk twenty-front-component-renderer
+
+      - name: Typecheck twenty-shared
+        working-directory: packages/twenty-shared
+        run: npx tsgo -p tsconfig.json --noEmit --singleThreaded
+
+      - name: Typecheck twenty-sdk
+        working-directory: packages/twenty-sdk
+        run: npx tsgo -p tsconfig.json --noEmit --singleThreaded
+
+      - name: Typecheck twenty-server
+        working-directory: packages/twenty-server
+        run: npx tsgo -p tsconfig.json --noEmit --singleThreaded
+
+      - name: Build twenty-server
+        run: >-
+          npx nx run twenty-server:lingui:compile &&
+          npx nx run twenty-emails:lingui:compile &&
+          npx nx run twenty-server:build
+
+      - name: Migrate an empty database
+        working-directory: packages/twenty-server
+        env:
+          NODE_ENV: production
+        run: >-
+          node dist/database/scripts/setup-db.js &&
+          node dist/command/command run-instance-commands --force --include-slow &&
+          node dist/command/command upgrade &&
+          node dist/command/command cache:flush
+
+      - name: Start the server
+        working-directory: packages/twenty-server
+        env:
+          NODE_ENV: production
+        run: |
+          nohup node dist/main > "$RUNNER_TEMP/server.log" 2>&1 &
+          for attempt in $(seq 1 60); do
+            if curl -sf http://localhost:3000/healthz > /dev/null; then
+              echo "server is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          tail -100 "$RUNNER_TEMP/server.log"
+          exit 1
+
+      - name: Boot checks
+        run: node .github/scripts/boot-test.mjs
+
+      - name: Server log
+        if: always()
+        run: tail -200 "$RUNNER_TEMP/server.log" || true

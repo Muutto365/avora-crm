@@ -159,10 +159,7 @@ export type {
   RowLevelPermissionPredicateManifest,
   RowLevelPermissionPredicateGroupManifest,
 } from 'twenty-shared/application';
-export {
-  RowLevelPermissionPredicateGroupLogicalOperator,
-  RowLevelPermissionPredicateOperand,
-} from 'twenty-shared/types';
+// Row-level permission enums are not part of this distribution.
 export { SystemPermissionFlag } from 'twenty-shared/constants';
 
 export { defineSkill } from '@/sdk/define/skills/define-skill';

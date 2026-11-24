@@ -27,9 +27,9 @@ import {
   getUpdateEventRecords,
   mergeRecordsWithUpdateValues,
 } from 'src/engine/twenty-orm/utils/merge-records-with-update-values.util';
-import { renderRowLevelPermissionFilterToSql } from 'src/engine/twenty-orm/utils/render-row-level-permission-filter-to-sql.util';
-import { resolveRowLevelPermissionRecordFilter } from 'src/engine/twenty-orm/utils/resolve-row-level-permission-record-filter.util';
-import { validateRLSPredicatesForRecords } from 'src/engine/twenty-orm/utils/validate-rls-predicates-for-records.util';
+import { renderRowLevelPermissionFilterToSql } from 'src/engine/avora/row-level-permission/orm/row-level-permission-query.util';
+import { resolveRowLevelPermissionRecordFilter } from 'src/engine/avora/row-level-permission/orm/row-level-permission-query.util';
+import { validateRLSPredicatesForRecords } from 'src/engine/avora/row-level-permission/orm/row-level-permission-query.util';
 import {
   TwentyOrmException,
   TwentyOrmExceptionCode,

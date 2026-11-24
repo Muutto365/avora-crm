@@ -28,3 +28,15 @@ Also not imported:
 Changed:
 - packages/twenty-server/.env.test: the value of ENTERPRISE_VALIDITY_TOKEN
   was blanked (a licence token for the removed code).
+
+Open-source files removed in this repository:
+upstream/removed-open-source-files.txt lists them. They are the remaining
+open-source parts of features this distribution does not ship, and their
+tests: billing, credits and payment webhooks (handled outside the
+application), the commercial-licence plumbing, hostname management (handled
+outside the application), the event-log viewer, and row-level permission
+tests. An upgrade should drop them again.
+
+Replacements written for this distribution live under
+packages/twenty-server/src/engine/avora/. Each placeholder refuses by
+default; see the README files there.

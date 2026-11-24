@@ -19,7 +19,7 @@ import {
   AuthException,
   AuthExceptionCode,
 } from 'src/engine/core-modules/auth/auth.exception';
-import { AvailableWorkspaces } from 'src/engine/core-modules/auth/dto/available-workspaces.dto';
+import { AvailableWorkspaces } from 'src/engine/avora/auth/available-workspaces.dto';
 import {
   type AuthContext,
   type AuthContextUser,

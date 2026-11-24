@@ -2,7 +2,7 @@ import {
   BaseGraphQLError,
   ErrorCode,
 } from 'src/engine/core-modules/graphql/utils/graphql-errors.util';
-import { UsageResourceType } from 'src/engine/core-modules/usage/enums/usage-resource-type.enum';
+import { UsageResourceType } from 'src/engine/avora/usage/usage-types';
 import {
   UsageLimitException,
   UsageLimitExceptionCode,

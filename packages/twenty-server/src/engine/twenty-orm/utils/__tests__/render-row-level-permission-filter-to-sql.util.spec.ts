@@ -8,7 +8,7 @@ import { type ObjectLiteral } from 'typeorm';
 import { type FlatEntityMaps } from 'src/engine/metadata-modules/flat-entity/types/flat-entity-maps.type';
 import { type FlatFieldMetadata } from 'src/engine/metadata-modules/flat-field-metadata/types/flat-field-metadata.type';
 import { type FlatObjectMetadata } from 'src/engine/metadata-modules/flat-object-metadata/types/flat-object-metadata.type';
-import { renderRowLevelPermissionFilterToSql } from 'src/engine/twenty-orm/utils/render-row-level-permission-filter-to-sql.util';
+import { renderRowLevelPermissionFilterToSql } from 'src/engine/avora/row-level-permission/orm/row-level-permission-query.util';
 
 const createFlatFieldMetadata = (
   overrides: Partial<FlatFieldMetadata>,

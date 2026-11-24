@@ -175,20 +175,7 @@ export class ClientConfigService {
         stripePublishableKey: this.twentyConfigService.get(
           'BILLING_STRIPE_PUBLISHABLE_KEY',
         ),
-        trialPeriods: [
-          {
-            duration: this.twentyConfigService.get(
-              'BILLING_FREE_TRIAL_WITH_CREDIT_CARD_DURATION_IN_DAYS',
-            ),
-            isCreditCardRequired: true,
-          },
-          {
-            duration: this.twentyConfigService.get(
-              'BILLING_FREE_TRIAL_WITHOUT_CREDIT_CARD_DURATION_IN_DAYS',
-            ),
-            isCreditCardRequired: false,
-          },
-        ],
+        trialPeriods: [],
       },
       aiModels,
       authProviders: {

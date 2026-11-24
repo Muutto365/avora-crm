@@ -6,8 +6,8 @@ import { type SpeedBucketRequest } from 'src/engine/core-modules/usage-limit/typ
 import { type Spender } from 'src/engine/core-modules/usage-limit/types/spender.type';
 import { buildSpeedBucketKey } from 'src/engine/core-modules/usage-limit/utils/build-speed-bucket-key.util';
 import { getApplicationUniversalIdentifier } from 'src/engine/core-modules/usage-limit/utils/get-application-universal-identifier.util';
-import { type UsageOperationType } from 'src/engine/core-modules/usage/enums/usage-operation-type.enum';
-import { type UsageResourceType } from 'src/engine/core-modules/usage/enums/usage-resource-type.enum';
+import { type UsageOperationType } from 'src/engine/avora/usage/usage-types';
+import { type UsageResourceType } from 'src/engine/avora/usage/usage-types';
 
 export const buildFallbackSpeedBucket = ({
   fallback,

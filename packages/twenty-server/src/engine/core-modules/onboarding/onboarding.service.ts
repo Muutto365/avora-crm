@@ -6,9 +6,7 @@ import { assertUnreachable, isDefined } from 'twenty-shared/utils';
 import { WorkspaceActivationStatus } from 'twenty-shared/workspace';
 import { type DataSource, type QueryRunner, Repository } from 'typeorm';
 
-import { BillingCreditGrantType } from 'src/engine/core-modules/billing/enums/billing-credit-grant-type.enum';
-import { BillingCreditService } from 'src/engine/core-modules/billing/services/billing-credit.service';
-import { BillingService } from 'src/engine/core-modules/billing/services/billing.service';
+import { BillingService } from 'src/engine/avora/removed-features/billing.placeholder';
 import { InjectMessageQueue } from 'src/engine/core-modules/message-queue/decorators/message-queue.decorator';
 import { MessageQueue } from 'src/engine/core-modules/message-queue/message-queue.constants';
 import { MessageQueueService } from 'src/engine/core-modules/message-queue/services/message-queue.service';
@@ -57,7 +55,6 @@ export class OnboardingService {
 
   constructor(
     private readonly billingService: BillingService,
-    private readonly billingCreditService: BillingCreditService,
     private readonly userVarsService: UserVarsService<OnboardingKeyValueTypeMap>,
     private readonly twentyConfigService: TwentyConfigService,
     @InjectRepository(WorkspaceEntity)
@@ -589,15 +586,7 @@ export class OnboardingService {
         return;
       }
 
-      await this.billingCreditService.grantCredits({
-        workspaceId,
-        amountMicro: this.twentyConfigService.get(
-          'ONBOARDING_IMPORT_CONTACTS_CREDITS_REWARD',
-        ),
-        type: BillingCreditGrantType.ONBOARDING_REWARD,
-        reason: 'Onboarding reward: import contacts',
-        idempotencyKey: `onboarding-import-contacts:${workspaceId}`,
-      });
+      // Onboarding credit rewards are not part of this distribution.
     } catch (error) {
       this.logger.error(
         `Failed to credit onboarding import-contacts reward for workspace ${workspaceId}`,
@@ -800,23 +789,7 @@ export class OnboardingService {
     workspaceId: string;
     rewardAppsCount: number;
   }) {
-    try {
-      await this.billingCreditService.grantCredits({
-        workspaceId,
-        amountMicro:
-          this.twentyConfigService.get(
-            'ONBOARDING_INSTALL_APPS_CREDITS_REWARD_PER_APP',
-          ) * rewardAppsCount,
-        type: BillingCreditGrantType.ONBOARDING_REWARD,
-        reason: `Onboarding reward: install ${rewardAppsCount} app(s)`,
-        idempotencyKey: `onboarding-install-apps:${workspaceId}`,
-      });
-    } catch (error) {
-      this.logger.error(
-        `Failed to credit onboarding install-apps reward for workspace ${workspaceId}`,
-        error,
-      );
-    }
+    // Onboarding credit rewards are not part of this distribution.
   }
 
   async setOnboardingInviteTeamPending(

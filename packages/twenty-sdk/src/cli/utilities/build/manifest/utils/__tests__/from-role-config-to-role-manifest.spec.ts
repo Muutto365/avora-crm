@@ -1,9 +1,5 @@
 import { fromRoleConfigToRoleManifest } from '@/cli/utilities/build/manifest/utils/from-role-config-to-role-manifest';
 import { type RoleConfig } from '@/sdk/define/roles/role-config';
-import {
-  RowLevelPermissionPredicateGroupLogicalOperator,
-  RowLevelPermissionPredicateOperand,
-} from '@/sdk/define';
 
 const ROLE_UNIVERSAL_IDENTIFIER = 'c3c1dc2e-1a08-4de5-abb7-2139b3d99343';
 const OBJECT_UNIVERSAL_IDENTIFIER = '39101b39-1c16-4148-9e82-45dc271bb90d';
@@ -25,7 +21,7 @@ describe('fromRoleConfigToRoleManifest', () => {
           universalIdentifier: PREDICATE_UNIVERSAL_IDENTIFIER,
           objectUniversalIdentifier: OBJECT_UNIVERSAL_IDENTIFIER,
           fieldUniversalIdentifier: FIELD_UNIVERSAL_IDENTIFIER,
-          operand: RowLevelPermissionPredicateOperand.IS,
+          operand: 'IS',
         },
       ],
     };
@@ -38,7 +34,7 @@ describe('fromRoleConfigToRoleManifest', () => {
       OBJECT_UNIVERSAL_IDENTIFIER,
     );
     expect(predicate?.fieldUniversalIdentifier).toBe(FIELD_UNIVERSAL_IDENTIFIER);
-    expect(predicate?.operand).toBe(RowLevelPermissionPredicateOperand.IS);
+    expect(predicate?.operand).toBe('IS');
   });
 
   it('passes predicate groups through with their explicit universalIdentifier', () => {
@@ -48,7 +44,7 @@ describe('fromRoleConfigToRoleManifest', () => {
         {
           universalIdentifier: GROUP_UNIVERSAL_IDENTIFIER,
           objectUniversalIdentifier: OBJECT_UNIVERSAL_IDENTIFIER,
-          logicalOperator: RowLevelPermissionPredicateGroupLogicalOperator.OR,
+          logicalOperator: 'OR',
         },
       ],
     };
