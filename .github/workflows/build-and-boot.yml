@@ -24,7 +24,10 @@ env:
 jobs:
   build-and-boot:
     name: Typecheck, build and boot
-    runs-on: mira-ci
+    # The privileged fallback set, opted into per job. Under the default
+    # sandboxed runners the dependency install never completes: the runner
+    # was lost about twelve minutes in, three times.
+    runs-on: mira-ci-privileged
     timeout-minutes: 60
     services:
       postgres:
