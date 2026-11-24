@@ -64,10 +64,11 @@ jobs:
         with:
           node-version-file: .nvmrc
 
+      # The repository's own Yarn release, run directly: Corepack would
+      # fetch Yarn from a host the runners cannot reach.
       - name: Install dependencies
         run: >-
-          corepack enable &&
-          yarn workspaces focus twenty twenty-server twenty-emails twenty-shared
+          node .yarn/releases/yarn-4.13.0.cjs workspaces focus twenty twenty-server twenty-emails twenty-shared
           twenty-client-sdk twenty-ui twenty-sdk twenty-front-component-renderer
           twenty-front create-twenty-app
 
