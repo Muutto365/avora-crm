@@ -42,6 +42,16 @@ marked *to decide* are not settled yet.
 | Sending mail from workspace domains | Commercial access check | A central mail service |
 | Signing-key rotation job | Commercial in upstream | Keys are still created and verified; rotation is a later task |
 
+## Known gaps
+
+Open-source parts that remain but lost their scheduled jobs, which were
+commercial in upstream and are not distributed here:
+
+| Gap | Effect | Until it is replaced |
+|---|---|---|
+| Automatic signing-key rotation | Access-token signing keys are created and verified as before, but nothing rotates them: the open-source rotation routine remains, only its schedule was commercial | Revoke keys from the admin panel when needed; a scheduled job over the existing routine is a follow-up |
+| Event-log cleanup | Workspace event logs are written as before but not pruned on a schedule | Prune by retention outside the application |
+
 ## To decide
 
 | Feature | Question |

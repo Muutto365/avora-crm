@@ -181,6 +181,14 @@ const main = async () => {
   check('issue the API key token', Boolean(apiToken), keyToken.json);
   if (!apiToken) return;
 
+  if (process.env.BOOT_STATE_FILE) {
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(
+      process.env.BOOT_STATE_FILE,
+      JSON.stringify({ apiToken, workspaceId: workspace.id, adminRoleId }),
+    );
+  }
+
   const companyName = `Boot Test ${RUN_ID}`;
   const createdCompany = await request('/rest/companies', {
     body: { name: companyName },

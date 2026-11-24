@@ -1,28 +1,36 @@
 import { Injectable } from '@nestjs/common';
 
-import { failClosed } from 'src/engine/avora/removed-features/fail-closed.util';
 import { RemovedFeatureError } from 'src/engine/avora/removed-features/removed-feature.error';
+import { type EmailingDomainEntity } from 'src/engine/core-modules/emailing-domain/emailing-domain.entity';
 
 // Sending mail from workspace domains is handled outside the application.
+// Each placeholder declares exactly the members its callers use.
 @Injectable()
 export class EmailGroupAccessService {
-  constructor() {
-    return failClosed(this, 'EmailGroupAccess');
-  }
-
   // Access is always refused.
   validateEmailGroupAccessOrThrow(): void {
     throw new RemovedFeatureError('EmailGroupAccess', 'validate');
   }
 }
 
-// Every member refuses: no unsubscribe hostname is provisioned or removed.
+// No unsubscribe hostname is provisioned, removed or described.
 @Injectable()
 export class UnsubscribeHostnameService {
-  // oxlint-disable-next-line typescript/no-explicit-any
-  [member: string]: (...args: any[]) => never;
+  async sync(
+    _workspaceId: string,
+    _emailingDomainId: string,
+    _options: { provision: boolean },
+  ): Promise<never> {
+    throw new RemovedFeatureError('UnsubscribeHostname', 'sync');
+  }
 
-  constructor() {
-    return failClosed(this, 'UnsubscribeHostname');
+  async deprovision(_emailingDomain: EmailingDomainEntity): Promise<never> {
+    throw new RemovedFeatureError('UnsubscribeHostname', 'deprovision');
+  }
+
+  async withDnsRecords(
+    _emailingDomain: EmailingDomainEntity,
+  ): Promise<EmailingDomainEntity> {
+    throw new RemovedFeatureError('UnsubscribeHostname', 'withDnsRecords');
   }
 }

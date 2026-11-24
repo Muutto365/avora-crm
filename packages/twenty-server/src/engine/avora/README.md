@@ -8,9 +8,11 @@ Rules every file here follows:
 
 - It is written only from how the open-source code uses the missing piece,
   never from the missing files.
-- It refuses by default. A placeholder service answers the few questions its
-  callers ask with the answer that grants nothing, and any other call raises
-  `RemovedFeatureError` (`removed-features/fail-closed.util.ts`).
+- It refuses by default. A placeholder service declares exactly the members
+  its callers use, with no index signatures: each answers with what grants
+  nothing or raises `RemovedFeatureError`, and a new caller of an undeclared
+  member fails to compile. `removed-features/__tests__` pins the member list
+  and every answer.
 - It is listed, with its behaviour, in the pull request that added it.
 
 Directories:
