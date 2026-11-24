@@ -3,10 +3,10 @@
 // distribution cannot evaluate predicates, so it must not serve data
 // without them.
 //
-// A running server keeps the permissions it already computed in memory, so
-// the check runs against a restarted server:
+// Computed permissions are cached in the shared cache and in the running
+// server's memory, so the check runs after a flush and a restart:
 //   node row-level-refusal-test.mjs seed    (needs PG_DATABASE_URL)
-//   (restart the server)
+//   (flush the cache, restart the server)
 //   node row-level-refusal-test.mjs check
 // Both read BOOT_STATE_FILE, written by boot-test.mjs.
 

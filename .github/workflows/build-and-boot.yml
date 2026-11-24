@@ -135,7 +135,8 @@ jobs:
           BOOT_STATE_FILE: ${{ runner.temp }}/boot-state.json
         run: node .github/scripts/row-level-refusal-test.mjs seed
 
-      # A running server keeps already-computed permissions in memory.
+      # Computed permissions are cached both in the shared cache and in the
+      # running server's memory: flush the one, restart the other.
       - name: Restart the server
         working-directory: packages/twenty-server
         env:
@@ -143,6 +144,7 @@ jobs:
         run: |
           pkill -f "node dist/mai[n]" || true
           sleep 2
+          node dist/command/command cache:flush
           nohup node dist/main >> "$RUNNER_TEMP/server.log" 2>&1 &
           for attempt in $(seq 1 60); do
             if curl -sf http://localhost:3000/healthz > /dev/null; then
