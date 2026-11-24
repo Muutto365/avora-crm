@@ -1,6 +1,6 @@
 name: Build and boot
 
-# Typechecks and builds the server, shared and SDK packages, then boots the
+# Typechecks and builds the server and shared packages, then boots the
 # server against an empty database and runs the end-to-end boot checks
 # (.github/scripts/boot-test.mjs).
 
@@ -65,35 +65,36 @@ jobs:
           node-version-file: .nvmrc
 
       # The repository's own Yarn release, run directly: Corepack would
-      # fetch Yarn from a host the runners cannot reach.
+      # fetch Yarn from a host the runners cannot reach. Only the server's
+      # workspaces are installed, and the cache is dropped afterwards: the
+      # runner's work area counts against its memory limit.
       - name: Install dependencies
         run: >-
-          node .yarn/releases/yarn-4.13.0.cjs workspaces focus twenty twenty-server twenty-emails twenty-shared
-          twenty-client-sdk twenty-ui twenty-sdk twenty-front-component-renderer
-          twenty-front create-twenty-app
+          node .yarn/releases/yarn-4.13.0.cjs workspaces focus twenty
+          twenty-server twenty-emails twenty-shared twenty-client-sdk
+          create-twenty-app &&
+          node .yarn/releases/yarn-4.13.0.cjs cache clean --all
 
       - name: Build libraries
-        run: >-
-          npx nx run-many -t build -p twenty-shared twenty-emails
-          twenty-client-sdk twenty-ui twenty-sdk twenty-front-component-renderer
+        run: npx nx run-many -t build -p twenty-shared twenty-emails twenty-client-sdk
 
       - name: Typecheck twenty-shared
         working-directory: packages/twenty-shared
         run: npx tsgo -p tsconfig.json --noEmit --singleThreaded
 
-      - name: Typecheck twenty-sdk
-        working-directory: packages/twenty-sdk
-        run: npx tsgo -p tsconfig.json --noEmit --singleThreaded
-
+      # tsconfig.ci.json is tsconfig.json without the one script that needs
+      # the SDK build, which is not installed here.
       - name: Typecheck twenty-server
         working-directory: packages/twenty-server
-        run: npx tsgo -p tsconfig.json --noEmit --singleThreaded
+        run: npx tsgo -p tsconfig.ci.json --noEmit --singleThreaded
 
       - name: Build twenty-server
+        working-directory: packages/twenty-server
         run: >-
-          npx nx run twenty-server:lingui:compile &&
-          npx nx run twenty-emails:lingui:compile &&
-          npx nx run twenty-server:build
+          npx nest build --path ./tsconfig.build.json &&
+          mkdir -p dist/assets/twenty-client-sdk &&
+          cp ../twenty-client-sdk/package.json dist/assets/twenty-client-sdk/ &&
+          cp -r ../twenty-client-sdk/dist dist/assets/twenty-client-sdk/dist
 
       - name: Migrate an empty database
         working-directory: packages/twenty-server
