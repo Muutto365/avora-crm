@@ -623,24 +623,8 @@ export class UserWorkspaceService {
             fileFolder: FileFolder.CorePicture,
           })
         : '',
-      sso:
-        workspace.workspaceSSOIdentityProviders?.reduce(
-          (acc, identityProvider) =>
-            acc.concat(
-              identityProvider.status === 'Inactive'
-                ? []
-                : [
-                    {
-                      id: identityProvider.id,
-                      name: identityProvider.name,
-                      issuer: identityProvider.issuer,
-                      type: identityProvider.type,
-                      status: identityProvider.status,
-                    },
-                  ],
-            ),
-          [] as AvailableWorkspace['sso'],
-        ) ?? [],
+      // Per-workspace SSO is not part of this distribution; it is never offered.
+      sso: [] as AvailableWorkspace['sso'],
     };
   }
 

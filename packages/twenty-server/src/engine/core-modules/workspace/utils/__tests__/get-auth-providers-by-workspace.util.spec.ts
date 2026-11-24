@@ -40,16 +40,8 @@ describe('getAuthProvidersByWorkspace', () => {
       magicLink: false,
       password: true,
       microsoft: false,
-      sso: [
-        {
-          id: 'sso1',
-          name: 'SSO Provider 1',
-          type: IdentityProviderType.SAML,
-
-          status: SSOIdentityProviderStatus.Active,
-          issuer: 'sso1.example.com',
-        },
-      ],
+      // Per-workspace SSO is never offered in this distribution.
+      sso: [],
     });
   });
 
@@ -122,16 +114,8 @@ describe('getAuthProvidersByWorkspace', () => {
       magicLink: false,
       password: true,
       microsoft: false,
-      sso: [
-        {
-          id: 'sso1',
-          name: 'SSO Provider 1',
-          type: IdentityProviderType.SAML,
-
-          status: SSOIdentityProviderStatus.Active,
-          issuer: 'sso1.example.com',
-        },
-      ],
+      // Per-workspace SSO is never offered in this distribution.
+      sso: [],
     });
   });
 });

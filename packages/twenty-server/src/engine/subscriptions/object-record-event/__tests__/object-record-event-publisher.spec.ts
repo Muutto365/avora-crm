@@ -29,20 +29,12 @@ jest.mock(
   'src/engine/avora/row-level-permission/orm/row-level-permission-query.util',
   () => ({
     buildRowLevelPermissionRecordFilter: jest.fn(),
-  }),
-);
-
-jest.mock(
-  'src/engine/avora/row-level-permission/orm/row-level-permission-query.util',
-  () => ({
     isRecordMatchingRLSRowLevelPermissionPredicate: jest.fn(),
   }),
 );
 
 const {
   buildRowLevelPermissionRecordFilter,
-} = require('src/engine/avora/row-level-permission/orm/row-level-permission-query.util');
-const {
   isRecordMatchingRLSRowLevelPermissionPredicate,
 } = require('src/engine/avora/row-level-permission/orm/row-level-permission-query.util');
 
