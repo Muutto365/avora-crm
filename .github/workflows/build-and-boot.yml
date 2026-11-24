@@ -148,6 +148,15 @@ jobs:
         with:
           node-version-file: .nvmrc
 
+      # Build scripts call `yarn`; provide the repository's own release
+      # (Corepack would fetch Yarn from a host the runners cannot reach).
+      - name: Put the repository's Yarn on PATH
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          printf '#!/bin/sh\nexec node "%s/.yarn/releases/yarn-4.13.0.cjs" "$@"\n' "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/bin/yarn"
+          chmod +x "$RUNNER_TEMP/bin/yarn"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
       - name: Install dependencies
         run: >-
           node .yarn/releases/yarn-4.13.0.cjs workspaces focus twenty
