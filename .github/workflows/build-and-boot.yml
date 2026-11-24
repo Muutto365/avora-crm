@@ -69,7 +69,7 @@ jobs:
           corepack enable &&
           yarn workspaces focus twenty twenty-server twenty-emails twenty-shared
           twenty-client-sdk twenty-ui twenty-sdk twenty-front-component-renderer
-          create-twenty-app
+          twenty-front create-twenty-app
 
       - name: Build libraries
         run: >-
