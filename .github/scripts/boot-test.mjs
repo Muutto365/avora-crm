@@ -234,6 +234,55 @@ const main = async () => {
   );
   check('row-level permission writes are refused', errorsOf(rowLevel).length > 0 && !rowLevel.json?.data, rowLevel.json);
 
+  // Workflows are disabled: the record APIs and the workflow API refuse.
+  const restWorkflows = await request('/rest/workflows', { method: 'GET', token: apiToken });
+  check(
+    'REST refuses workflow records',
+    restWorkflows.status >= 400 && !restWorkflows.json?.data?.workflows,
+    restWorkflows,
+  );
+
+  const graphqlWorkflows = await gql(
+    '/graphql',
+    '{ workflows(first: 1) { edges { node { id } } } }',
+    {},
+    { token: apiToken },
+  );
+  check(
+    'GraphQL refuses workflow records',
+    errorsOf(graphqlWorkflows).length > 0 && !graphqlWorkflows.json?.data?.workflows,
+    graphqlWorkflows.json,
+  );
+
+  const workflowApi = await gql(
+    '/metadata',
+    'mutation { activateWorkflowVersion(workflowVersionId: "00000000-0000-0000-0000-000000000000") }',
+    {},
+    { token: accessToken, origin },
+  );
+  check('the workflow API is not served', errorsOf(workflowApi).length > 0, workflowApi.json);
+
+  const workflowWebhook = await request(`/webhooks/workflows/${workspace.id}/00000000-0000-0000-0000-000000000000`, {
+    body: {},
+  });
+  check('the workflow webhook route is not served (404)', workflowWebhook.status === 404, workflowWebhook);
+
+  // No workspace cap: more than five workspaces can be created.
+  let extraWorkspaces = 0;
+  for (let index = 0; index < 6; index += 1) {
+    const extra = await gql(
+      '/metadata',
+      `mutation ($input: SignUpInNewWorkspaceInput) {
+        signUpInNewWorkspace(input: $input) { workspace { id } }
+      }`,
+      { input: { displayName: `${SUBDOMAIN}x${index}`, subdomain: `${SUBDOMAIN}x${index}` } },
+      { token: agnosticToken },
+    );
+    if (extra.json?.data?.signUpInNewWorkspace?.workspace?.id) extraWorkspaces += 1;
+    else check(`extra workspace ${index + 1}`, false, extra.json);
+  }
+  check('six more workspaces can be created (no workspace cap)', extraWorkspaces === 6);
+
   const billing = await gql(
     '/metadata',
     '{ currentUser { currentWorkspace { billingSubscriptions { id } } } }',

@@ -23,11 +23,6 @@ import { MessagingMessageListFetchCronCommand } from 'src/modules/messaging/mess
 import { MessagingMessagesImportCronCommand } from 'src/modules/messaging/message-import-manager/crons/commands/messaging-messages-import.cron.command';
 import { MessagingOngoingStaleCronCommand } from 'src/modules/messaging/message-import-manager/crons/commands/messaging-ongoing-stale.cron.command';
 import { MessagingRelaunchFailedMessageChannelsCronCommand } from 'src/modules/messaging/message-import-manager/crons/commands/messaging-relaunch-failed-message-channels.cron.command';
-import { WorkflowCoreConsistencyCronCommand } from 'src/modules/workflow/workflow-core-consistency/crons/commands/workflow-core-consistency-cron.command';
-import { WorkflowCleanWorkflowRunsCronCommand } from 'src/modules/workflow/workflow-runner/workflow-run-queue/cron/command/workflow-clean-workflow-runs.cron.command';
-import { WorkflowHandleStaledRunsCronCommand } from 'src/modules/workflow/workflow-runner/workflow-run-queue/cron/command/workflow-handle-staled-runs.cron.command';
-import { WorkflowRunEnqueueCronCommand } from 'src/modules/workflow/workflow-runner/workflow-run-queue/cron/command/workflow-run-enqueue.cron.command';
-import { WorkflowCronTriggerCronCommand } from 'src/modules/workflow/workflow-trigger/automated-trigger/crons/commands/workflow-cron-trigger.cron.command';
 
 @Command({
   name: 'cron:register:all',
@@ -49,11 +44,6 @@ export class CronRegisterAllCommand extends CommandRunner {
 
     private readonly webhookSubscriptionRenewalCronCommand: WebhookSubscriptionRenewalCronCommand,
 
-    private readonly workflowCronTriggerCronCommand: WorkflowCronTriggerCronCommand,
-    private readonly workflowRunEnqueueCronCommand: WorkflowRunEnqueueCronCommand,
-    private readonly workflowHandleStaledRunsCronCommand: WorkflowHandleStaledRunsCronCommand,
-    private readonly workflowCleanWorkflowRunsCronCommand: WorkflowCleanWorkflowRunsCronCommand,
-    private readonly workflowCoreConsistencyCronCommand: WorkflowCoreConsistencyCronCommand,
 
     private readonly checkCustomDomainValidRecordsCronCommand: CheckCustomDomainValidRecordsCronCommand,
     private readonly checkPublicDomainsValidRecordsCronCommand: CheckPublicDomainsValidRecordsCronCommand,
@@ -122,26 +112,6 @@ export class CronRegisterAllCommand extends CommandRunner {
       {
         name: 'CheckPublicDomainsValidRecords',
         command: this.checkPublicDomainsValidRecordsCronCommand,
-      },
-      {
-        name: 'WorkflowCronTrigger',
-        command: this.workflowCronTriggerCronCommand,
-      },
-      {
-        name: 'WorkflowRunEnqueue',
-        command: this.workflowRunEnqueueCronCommand,
-      },
-      {
-        name: 'WorkflowHandleStaledRuns',
-        command: this.workflowHandleStaledRunsCronCommand,
-      },
-      {
-        name: 'WorkflowCleanWorkflowRuns',
-        command: this.workflowCleanWorkflowRunsCronCommand,
-      },
-      {
-        name: 'WorkflowCoreConsistency',
-        command: this.workflowCoreConsistencyCronCommand,
       },
       {
         name: 'CronTrigger',

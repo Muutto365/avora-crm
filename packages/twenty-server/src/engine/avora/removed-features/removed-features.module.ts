@@ -10,7 +10,6 @@ import {
   EmailGroupAccessService,
   UnsubscribeHostnameService,
 } from 'src/engine/avora/removed-features/emailing-domain.placeholder';
-import { EnterprisePlanService } from 'src/engine/avora/removed-features/enterprise-plan.placeholder';
 
 const REMOVED_FEATURE_PLACEHOLDERS = [
   BillingService,
@@ -18,7 +17,6 @@ const REMOVED_FEATURE_PLACEHOLDERS = [
   BillingUsageService,
   DnsManagerService,
   EmailGroupAccessService,
-  EnterprisePlanService,
   UnsubscribeHostnameService,
 ];
 

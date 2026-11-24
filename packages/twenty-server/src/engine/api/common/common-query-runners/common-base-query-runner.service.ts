@@ -9,6 +9,7 @@ import {
 import { isDefined } from 'twenty-shared/utils';
 import { type ObjectLiteral } from 'typeorm';
 
+import { assertObjectIsNotDisabledWorkflowObject } from 'src/engine/avora/workflows/disabled-workflow-objects.util';
 import { type ObjectRecordFilter } from 'src/engine/api/graphql/workspace-query-builder/interfaces/object-record.interface';
 
 import { QueryResultFieldValue } from 'src/engine/api/graphql/workspace-query-runner/factories/query-result-getters/interfaces/query-result-field-value';
@@ -134,6 +135,8 @@ export abstract class CommonBaseQueryRunnerService<
       flatObjectMetadataMaps,
       flatFieldMetadataMaps,
     } = queryRunnerContext;
+
+    assertObjectIsNotDisabledWorkflowObject(flatObjectMetadata.nameSingular);
 
     await this.throttleQueryExecution(authContext);
 

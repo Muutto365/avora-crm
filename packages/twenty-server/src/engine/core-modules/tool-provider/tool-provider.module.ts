@@ -14,7 +14,6 @@ import { NavigationMenuItemToolProvider } from 'src/engine/core-modules/tool-pro
 import { RoleToolProvider } from 'src/engine/core-modules/tool-provider/providers/role-tool.provider';
 import { ViewToolProvider } from 'src/engine/core-modules/tool-provider/providers/view-tool.provider';
 import { WebhookToolProvider } from 'src/engine/core-modules/tool-provider/providers/webhook-tool.provider';
-import { WorkflowToolProvider } from 'src/engine/core-modules/tool-provider/providers/workflow-tool.provider';
 import { RecordFilesResolverService } from 'src/engine/core-modules/tool-provider/services/record-files-resolver.service';
 import { ToolExecutorService } from 'src/engine/core-modules/tool-provider/services/tool-executor.service';
 import { ToolModule } from 'src/engine/core-modules/tool/tool.module';
@@ -90,7 +89,6 @@ import { ToolRegistryService } from './services/tool-registry.service';
     RoleToolProvider,
     ViewToolProvider,
     WebhookToolProvider,
-    WorkflowToolProvider,
     {
       // TOOL_PROVIDERS contains only providers implementing ToolProvider
       // (registry tools with descriptors). The native tool binder is a
@@ -106,7 +104,6 @@ import { ToolRegistryService } from './services/tool-registry.service';
         roleProvider: RoleToolProvider,
         viewProvider: ViewToolProvider,
         webhookProvider: WebhookToolProvider,
-        workflowProvider: WorkflowToolProvider,
         dashboardProvider: DashboardToolProvider,
       ) => [
         actionProvider,
@@ -117,7 +114,6 @@ import { ToolRegistryService } from './services/tool-registry.service';
         roleProvider,
         viewProvider,
         webhookProvider,
-        workflowProvider,
         dashboardProvider,
       ],
       inject: [
@@ -129,7 +125,6 @@ import { ToolRegistryService } from './services/tool-registry.service';
         RoleToolProvider,
         ViewToolProvider,
         WebhookToolProvider,
-        WorkflowToolProvider,
         DashboardToolProvider,
       ],
     },

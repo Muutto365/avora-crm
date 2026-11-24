@@ -7,7 +7,6 @@ import {
   type YogaDriverServerContext,
 } from '@graphql-yoga/nestjs';
 import * as Sentry from '@sentry/node';
-import GraphQLJSON from 'graphql-type-json';
 import { ApiPath } from 'twenty-shared/types';
 
 import { NodeEnvironment } from 'src/engine/core-modules/twenty-config/interfaces/node-environment.interface';
@@ -85,7 +84,8 @@ export class GraphQLConfigService implements GqlOptionsFactory<
       include: [CoreEngineModule],
       resolverSchemaScope: 'core',
       buildSchemaOptions: {},
-      resolvers: { JSON: GraphQLJSON },
+      // No core resolver uses the JSON scalar once workflows are disabled;
+      // declaring a resolver for an unused scalar fails schema creation.
       plugins: plugins,
       path: `/${ApiPath.GraphQL}`,
       context: () => ({

@@ -48,9 +48,6 @@ import { WorkspaceVersionModule } from 'src/engine/workspace-manager/workspace-v
 import { WebhookSubscriptionModule } from 'src/modules/connected-account/webhook-subscription-manager/webhook-subscription.module';
 import { CalendarEventImportManagerModule } from 'src/modules/calendar/calendar-event-import-manager/calendar-event-import-manager.module';
 import { MessagingImportManagerModule } from 'src/modules/messaging/message-import-manager/messaging-import-manager.module';
-import { WorkflowRunQueueModule } from 'src/modules/workflow/workflow-runner/workflow-run-queue/workflow-run-queue.module';
-import { AutomatedTriggerModule } from 'src/modules/workflow/workflow-trigger/automated-trigger/automated-trigger.module';
-import { WorkflowCoreConsistencyModule } from 'src/modules/workflow/workflow-core-consistency/workflow-core-consistency.module';
 
 @Module({
   imports: [
@@ -60,11 +57,8 @@ import { WorkflowCoreConsistencyModule } from 'src/modules/workflow/workflow-cor
     MessagingImportManagerModule,
     CalendarEventImportManagerModule,
     WebhookSubscriptionModule,
-    AutomatedTriggerModule,
-    WorkflowCoreConsistencyModule,
     FileModule,
     WorkspaceModule,
-    WorkflowRunQueueModule,
     TypeORMModule,
     FieldMetadataModule,
     ObjectMetadataModule,
