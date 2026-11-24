@@ -157,11 +157,14 @@ jobs:
           chmod +x "$RUNNER_TEMP/bin/yarn"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
+      # The other workspaces are included for the type packages they bring
+      # in, which the web client's typecheck relies on.
       - name: Install dependencies
         run: >-
           node .yarn/releases/yarn-4.13.0.cjs workspaces focus twenty
           twenty-front twenty-ui twenty-shared twenty-sdk twenty-client-sdk
-          twenty-front-component-renderer &&
+          twenty-front-component-renderer twenty-server twenty-emails
+          create-twenty-app &&
           node .yarn/releases/yarn-4.13.0.cjs cache clean --all
 
       - name: Build libraries
