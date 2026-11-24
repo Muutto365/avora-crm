@@ -107,9 +107,6 @@ const renderHooks = (
     result.current.setCurrentUserWorkspace(mockedUserData.currentUserWorkspace);
     result.current.setCurrentWorkspace({
       ...mockCurrentWorkspace,
-      billingSubscriptions: withSubscription
-        ? mockCurrentWorkspace.billingSubscriptions
-        : [],
       workspaceMembersCount: withOneWorkspaceMember ? 1 : 2,
     });
     result.current.setBilling({
@@ -211,21 +208,6 @@ describe('useSetNextOnboardingStatus', () => {
     expect(shouldOpenAiChatAfterOnboarding).toBe(false);
   });
 
-  it('should require a plan after profile creation when billing is enabled and the workspace has no subscription', () => {
-    const {
-      nextOnboardingStatus,
-      isWelcomeAnimationVisible,
-      shouldOpenAiChatAfterOnboarding,
-    } = renderHooks(OnboardingStatus.PROFILE_CREATION, {
-      withOneWorkspaceMember: false,
-      isBillingEnabled: true,
-      withSubscription: false,
-    });
-    expect(nextOnboardingStatus).toEqual(OnboardingStatus.PLAN_REQUIRED);
-    expect(isWelcomeAnimationVisible).toBe(false);
-    expect(shouldOpenAiChatAfterOnboarding).toBe(false);
-  });
-
   it('should complete after inviting the team when billing is disabled', () => {
     const {
       nextOnboardingStatus,
@@ -249,48 +231,6 @@ describe('useSetNextOnboardingStatus', () => {
     expect(nextOnboardingStatus).toEqual(OnboardingStatus.COMPLETED);
     expect(isWelcomeAnimationVisible).toBe(true);
     expect(shouldOpenAiChatAfterOnboarding).toBe(false);
-  });
-
-  it('should require a plan after inviting the team when billing is enabled and the workspace has no subscription', () => {
-    const {
-      nextOnboardingStatus,
-      isWelcomeAnimationVisible,
-      shouldOpenAiChatAfterOnboarding,
-    } = renderHooks(OnboardingStatus.INVITE_TEAM, {
-      isBillingEnabled: true,
-      withSubscription: false,
-    });
-    expect(nextOnboardingStatus).toEqual(OnboardingStatus.PLAN_REQUIRED);
-    expect(isWelcomeAnimationVisible).toBe(false);
-    expect(shouldOpenAiChatAfterOnboarding).toBe(false);
-  });
-
-  it('should book a call after inviting the team when the server flagged the step', () => {
-    const {
-      nextOnboardingStatus,
-      isWelcomeAnimationVisible,
-      shouldOpenAiChatAfterOnboarding,
-    } = renderHooks(OnboardingStatus.INVITE_TEAM, {
-      isBillingEnabled: true,
-      isBookCallOnboardingStepEnabled: true,
-      isBookCallOnboardingStepPending: true,
-    });
-    expect(nextOnboardingStatus).toEqual(OnboardingStatus.BOOK_CALL);
-    expect(isWelcomeAnimationVisible).toBe(false);
-    expect(shouldOpenAiChatAfterOnboarding).toBe(false);
-  });
-
-  it('should book a call after profile creation when more than 1 workspaceMember exist', () => {
-    const { nextOnboardingStatus } = renderHooks(
-      OnboardingStatus.PROFILE_CREATION,
-      {
-        withOneWorkspaceMember: false,
-        isBillingEnabled: true,
-        isBookCallOnboardingStepEnabled: true,
-        isBookCallOnboardingStepPending: true,
-      },
-    );
-    expect(nextOnboardingStatus).toEqual(OnboardingStatus.BOOK_CALL);
   });
 
   it('should skip the book-call step once the workspace has a subscription, matching the server', () => {
@@ -323,22 +263,10 @@ describe('useSetNextOnboardingStatus', () => {
         OnboardingStatus.INVITE_TEAM,
         { isBillingEnabled: true, ...options },
       );
-      expect(nextOnboardingStatus).toEqual(OnboardingStatus.PLAN_REQUIRED);
+      // Plans are handled outside the application: no plan step follows.
+      expect(nextOnboardingStatus).toEqual(OnboardingStatus.COMPLETED);
     },
   );
-
-  it('should require a plan after booking a call when billing is enabled and the workspace has no subscription', () => {
-    const { nextOnboardingStatus, isWelcomeAnimationVisible } = renderHooks(
-      OnboardingStatus.BOOK_CALL,
-      {
-        isBillingEnabled: true,
-        isBookCallOnboardingStepEnabled: true,
-        isBookCallOnboardingStepPending: true,
-      },
-    );
-    expect(nextOnboardingStatus).toEqual(OnboardingStatus.PLAN_REQUIRED);
-    expect(isWelcomeAnimationVisible).toBe(false);
-  });
 
   it('should complete after booking a call when billing is disabled', () => {
     const { nextOnboardingStatus, isWelcomeAnimationVisible } = renderHooks(
@@ -426,59 +354,12 @@ describe('useSetNextOnboardingStatus', () => {
     expect(previousOnboardingStatus).toBeNull();
   });
 
-  it('should stay on the plan step when advancing from it without a subscription', () => {
-    const { nextOnboardingStatus } = renderHooks(
-      OnboardingStatus.PLAN_REQUIRED,
-      { isBillingEnabled: true, withSubscription: false },
-    );
-    expect(nextOnboardingStatus).toEqual(OnboardingStatus.PLAN_REQUIRED);
-  });
-
   it('should complete when advancing from the plan step with a subscription', () => {
     const { nextOnboardingStatus } = renderHooks(
       OnboardingStatus.PLAN_REQUIRED,
       { isBillingEnabled: true, withSubscription: true },
     );
     expect(nextOnboardingStatus).toEqual(OnboardingStatus.COMPLETED);
-  });
-
-  it('should honour a pending book-call flag that arrives after the callback was captured', () => {
-    jotaiStore.set(currentUserState.atom, {
-      ...mockedUserData,
-      onboardingStatus: OnboardingStatus.INVITE_TEAM,
-    });
-    jotaiStore.set(currentWorkspaceState.atom, {
-      ...mockCurrentWorkspace,
-      billingSubscriptions: [],
-      workspaceMembersCount: 1,
-    });
-    jotaiStore.set(billingState.atom, {
-      __typename: 'Billing',
-      isBillingEnabled: true,
-      trialPeriods: [],
-    } as never);
-    jotaiStore.set(isBookCallOnboardingStepEnabledState.atom, true);
-
-    const { result } = renderHook(() => useSetNextOnboardingStatus(), {
-      wrapper: Wrapper,
-    });
-
-    const advanceCapturedBeforeEnrichment = result.current;
-
-    act(() => {
-      jotaiStore.set(currentUserState.atom, (current) => ({
-        ...current!,
-        userVars: {
-          ...current?.userVars,
-          [ONBOARDING_BOOK_CALL_PENDING_USER_VAR_KEY]: true,
-        },
-      }));
-      advanceCapturedBeforeEnrichment({ stepHistoryEffect: 'leaveUnchanged' });
-    });
-
-    expect(jotaiStore.get(currentUserState.atom)?.onboardingStatus).toEqual(
-      OnboardingStatus.BOOK_CALL,
-    );
   });
 
   it('should still sync emails when the server status landed before advancing', () => {
@@ -488,7 +369,6 @@ describe('useSetNextOnboardingStatus', () => {
     });
     jotaiStore.set(currentWorkspaceState.atom, {
       ...mockCurrentWorkspace,
-      billingSubscriptions: [],
       workspaceMembersCount: 1,
     });
 

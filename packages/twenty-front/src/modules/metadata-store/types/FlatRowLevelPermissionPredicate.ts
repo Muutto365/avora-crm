@@ -1,3 +1,4 @@
-import { type RowLevelPermissionPredicate } from '~/generated-metadata/graphql';
-
-export type FlatRowLevelPermissionPredicate = RowLevelPermissionPredicate;
+// Row-level permissions are not part of this distribution. The metadata
+// store keeps the key because metadata names are shared with the server,
+// but no predicate is ever loaded.
+export type FlatRowLevelPermissionPredicate = { id: string };

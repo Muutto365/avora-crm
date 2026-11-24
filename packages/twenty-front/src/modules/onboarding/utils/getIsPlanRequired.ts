@@ -1,11 +1,6 @@
-import { type CurrentWorkspace } from '@/auth/states/currentWorkspaceState';
-
-export const getIsPlanRequired = ({
-  isBillingEnabled,
-  currentWorkspace,
-}: {
+// Plans are handled outside the application: no onboarding step requires
+// one.
+export const getIsPlanRequired = (_args: {
   isBillingEnabled: boolean;
-  currentWorkspace: Pick<CurrentWorkspace, 'billingSubscriptions'> | null;
-}) =>
-  isBillingEnabled &&
-  (currentWorkspace?.billingSubscriptions?.length ?? 0) === 0;
+  currentWorkspace: unknown;
+}) => false;

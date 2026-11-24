@@ -54,9 +54,6 @@ const renderCompleteHook = ({
 }) => {
   jotaiStore.set(currentWorkspaceState.atom, {
     ...mockCurrentWorkspace,
-    billingSubscriptions: withSubscription
-      ? mockCurrentWorkspace.billingSubscriptions
-      : [],
   });
   jotaiStore.set(billingState.atom, {
     __typename: 'Billing',
@@ -78,20 +75,6 @@ describe('useCompleteBookCallOnboardingStep', () => {
   beforeEach(() => {
     resetJotaiStore();
     jest.clearAllMocks();
-  });
-
-  it('should navigate to the plan step when a plan is still required', async () => {
-    const { result } = renderCompleteHook({
-      isBillingEnabled: true,
-      withSubscription: false,
-    });
-
-    await act(async () => {
-      await result.current({ hasBookedCall: false });
-    });
-
-    expect(mockSetNextOnboardingStatus).toHaveBeenCalled();
-    expect(mockNavigate).toHaveBeenCalledWith(AppPath.PlanRequired);
   });
 
   it.each([

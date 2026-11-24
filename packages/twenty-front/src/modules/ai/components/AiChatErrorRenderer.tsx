@@ -14,8 +14,8 @@ export const AiChatErrorRenderer = ({
   onRetry,
 }: AiChatErrorRendererProps) => {
   if (isGraphqlErrorOfType(error, AiChatErrorCode.BILLING_CREDITS_EXHAUSTED)) {
-    // Handled by AIChatNoMoreBillingCreditsBanner, which useHasReachedAiChatCreditsCap
-    // keeps mounted for exactly this error so nothing is swallowed here
+    // Credits are not part of this distribution, so this error has no
+    // banner of its own and is not shown twice.
     return null;
   }
 

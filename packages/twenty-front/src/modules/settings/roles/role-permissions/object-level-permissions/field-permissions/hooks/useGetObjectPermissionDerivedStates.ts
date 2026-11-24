@@ -164,14 +164,8 @@ export const useGetObjectPermissionDerivedStates = ({
       ((isThereAnyFieldPermissionThatRevokeRead && canRestrictFieldRead) ||
         (isThereAnyFieldPermissionThatRevokeUpdate && canRestrictFieldUpdate));
 
-    const rowLevelPermissionPredicatesForThisObject =
-      settingsDraftRole.rowLevelPermissionPredicates?.filter(
-        (predicateToFilter) =>
-          predicateToFilter.objectMetadataId === objectMetadataItemId,
-      ) ?? [];
-
-    const isThereAnyRowLevelPermissionPredicateForThisObject =
-      rowLevelPermissionPredicatesForThisObject.length > 0;
+    // Row-level permissions are not part of this distribution.
+    const isThereAnyRowLevelPermissionPredicateForThisObject = false;
 
     const objectHasNoOverrideButRowLevelPermissionShouldBeTakenIntoAccount =
       objectHasNoOverrideOnObjectPermission &&
