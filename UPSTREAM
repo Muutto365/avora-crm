@@ -1,0 +1,30 @@
+repository: https://github.com/twentyhq/twenty
+tag: twenty/v2.37.0
+commit: 6da524b8903ec16a3eeea4b2e4a5fb63dbfc1c58
+tarball: https://codeload.github.com/twentyhq/twenty/tar.gz/refs/tags/twenty/v2.37.0
+tarball-sha256: 2bb12536cea04cbe28275b46fdaf9b3115a70707a7be457d1c70675f30977854
+
+Imported as a source snapshot without upstream git history.
+
+Method:
+1. Downloaded the release tarball above into a new, empty directory and
+   checked its sha256 and the commit id embedded in it.
+2. Deleted every file whose header carries upstream's commercial-licence
+   marker (the comment LICENSE defines), before anything was staged.
+   Count: 313 files (twenty-server 256, twenty-front 52, twenty-shared 5).
+   Their paths are listed in upstream/removed-commercial-files.txt so an
+   upgrade knows to drop them again. LICENSE itself quotes the marker and
+   is kept unchanged.
+3. CI (.github/workflows/licence-hygiene.yml) fails if the marker appears
+   in any tracked file other than LICENSE.
+
+Also not imported:
+- .github/workflows, .github/actions and the other .github automation
+  (dependabot, crowdin, release-drafter, verdaccio, CODEOWNERS): upstream
+  CI and project configuration.
+- .claude/ and .mcp.json: upstream's editor-agent configuration, which
+  would run commands in contributors' sessions.
+
+Changed:
+- packages/twenty-server/.env.test: the value of ENTERPRISE_VALIDITY_TOKEN
+  was blanked (a licence token for the removed code).

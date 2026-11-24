@@ -1,0 +1,15 @@
+Avora CRM
+
+Built on Twenty (https://github.com/twentyhq/twenty), copyright Twenty.com, PBC
+and contributors. This is a modified version of Twenty, distributed under the
+GNU Affero General Public License v3.0 with the additional permission
+described in LICENSE. Packages that upstream licenses under MIT keep that
+licence.
+
+Modifications:
+- All files that upstream licenses under its commercial licence have been
+  removed; none of them is distributed here (see UPSTREAM).
+- Further changes are recorded in the git history of this repository.
+
+This project is not affiliated with or endorsed by Twenty.com, PBC. "Twenty"
+is a trademark of Twenty.com, PBC.
