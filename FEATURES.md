@@ -28,7 +28,7 @@ marked *to decide* are not settled yet.
 | AI chat, agents and the built-in MCP servers | Credit-gated in this distribution, so unavailable; not yet unwired | A separate agent service and our own MCP endpoints |
 | Google and Microsoft sign-in | Configuration (off by default) | The central identity provider |
 | Getting-started and marketplace catalogue | *to do*: not yet closed | |
-| Mail and calendar sync with Google and Microsoft | Not built: no sync connections are offered; *to do*: entry points not yet closed | The central mail service. The CRM links to mail threads by reference and shows them from that service; it keeps no copy of mail |
+| Mail and calendar sync with Google and Microsoft | Not offered: configuration (all four mail and calendar providers off by default); *to do*: entry points not yet closed | The central mail service. The CRM links to mail threads by reference and shows them from that service; it keeps no copy of mail |
 
 ## Removed
 
