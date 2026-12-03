@@ -1,68 +1,29 @@
 ARG POSTGRES_VERSION=15
 ARG SPILO_VERSION=3.2-p1
-ARG WRAPPERS_VERSION=0.2.0
 
-# Build the mysql_fdw extension
-FROM debian:bookworm AS build-mysql_fdw
-ARG POSTGRES_VERSION
-
-ENV DEBIAN_FRONTEND=noninteractive
-RUN apt update && \
-    apt install -y \
-    build-essential \
-    git \
-    postgresql-server-dev-${POSTGRES_VERSION} \
-    default-libmysqlclient-dev && \
-    rm -rf /var/lib/apt/lists/*
-
-# Install mysql_fdw
-RUN git clone https://github.com/EnterpriseDB/mysql_fdw.git
-WORKDIR /mysql_fdw
-RUN make USE_PGXS=1
-
-
-# Build libssl for wrappers
-FROM ubuntu:22.04 AS build-libssl
-
-ENV DEBIAN_FRONTEND=noninteractive
-RUN apt update && \
-    apt install -y \
-    build-essential \
-    git && \
-    rm -rf /var/lib/apt/lists/*
-
-WORKDIR /build
-RUN git clone --branch OpenSSL_1_1_1-stable https://github.com/openssl/openssl.git
-WORKDIR /build/openssl
-RUN ./config && make && make install
-
-
-# Extend the Spilo image with the mysql_fdw extensions
+# Spilo as published, without the extra FDW extensions this file used to add.
+# supabase wrappers 0.2.0's prebuilt .deb links libssl.so.1.1/libcrypto.so.1.1,
+# which Spilo 3.2 (Ubuntu 22.04, OpenSSL 3.0) does not ship, so the image built
+# end-of-life OpenSSL 1.1.1 from an unpinned branch and copied it into /usr/lib.
+# The server only creates postgres_fdw/wrappers/mysql_fdw when IS_FDW_ENABLED is
+# true (twenty-server src/database/scripts/setup-db.ts), and the remote tables
+# that used them were dropped (migration 1767812158000-remoteRemoteTables), so
+# the image ships neither wrappers nor mysql_fdw. postgres_fdw is part of
+# Postgres contrib and stays available.
 FROM ghcr.io/zalando/spilo-${POSTGRES_VERSION}:${SPILO_VERSION}
-ARG POSTGRES_VERSION
-ARG WRAPPERS_VERSION
-ARG TARGETARCH
 
-# Install precompiled supabase wrappers extensions
-RUN set -eux; \
-    ARCH="$(dpkg --print-architecture)"; \
-    case "${ARCH}" in \
-    aarch64|arm64) TARGETARCH='arm64';; \
-    amd64|x86_64) TARGETARCH='amd64';; \
-    *) echo "Unsupported arch: ${ARCH}"; exit 1;; \
-    esac;
+# Ubuntu's current OpenSSL 3.0 security updates, newer than the Spilo release.
+# Only libssl3/openssl: a full upgrade also upgrades libc and locales, which
+# drops Spilo's generated locales (initdb then fails on en_US.UTF-8) and would
+# change collation under existing data. Ubuntu's sources only: sources.list.d
+# holds Spilo's apt.postgresql.org entry, and Postgres stays as Spilo ships it.
+RUN apt-get -o Dir::Etc::SourceParts=/dev/null update \
+    && apt-get -o Dir::Etc::SourceParts=/dev/null install -y --only-upgrade --no-install-recommends \
+        libssl3 openssl \
+    && rm -rf /var/lib/apt/lists/*
 
-RUN apt update && apt install default-libmysqlclient-dev -y && rm -rf /var/lib/apt/lists/*
-
-RUN curl -L "https://github.com/supabase/wrappers/releases/download/v${WRAPPERS_VERSION}/wrappers-v${WRAPPERS_VERSION}-pg${POSTGRES_VERSION}-${TARGETARCH}-linux-gnu.deb" -o wrappers.deb && \
-    dpkg --install wrappers.deb && \
-    rm wrappers.deb
-
-COPY --from=build-libssl /usr/local/lib/libssl* /usr/local/lib/libcrypto*  /usr/lib/
-COPY --from=build-libssl /usr/local/lib/engines-1.1 /usr/lib/engines-1.1
-
-# Copy mysql_fdw
-COPY --from=build-mysql_fdw /mysql_fdw/mysql_fdw.so \
-    /usr/lib/postgresql/${POSTGRES_VERSION}/lib/mysql_fdw.so
-COPY --from=build-mysql_fdw /mysql_fdw/mysql_fdw*.sql /mysql_fdw/mysql_fdw.control /mysql_fdw/mysql_fdw_pushdown.config \
-    /usr/share/postgresql/${POSTGRES_VERSION}/extension/
+# Spilo runs as its postgres user (uid 101). The data directory exists in the
+# image owned by postgres, so a fresh Docker volume mounted there is writable;
+# on Kubernetes give the pod fsGroup 103 (Spilo's postgres group) for new PVCs.
+RUN install -d -o postgres -g postgres -m 0700 /home/postgres/pgdata
+USER 101
