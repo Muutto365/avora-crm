@@ -200,6 +200,11 @@ export class WorkspaceEntity {
   @Column({ type: 'timestamptz', nullable: true })
   suspendedAt: Date | null;
 
+  // Added by this distribution: the platform tenant this workspace serves.
+  // Not exposed through the API; set only by provisioning.
+  @Column({ type: 'uuid', nullable: true })
+  tenantId: string | null;
+
   @OneToMany(
     () => WorkspaceSSOIdentityProviderEntity,
     (workspaceSSOIdentityProviders) => workspaceSSOIdentityProviders.workspace,

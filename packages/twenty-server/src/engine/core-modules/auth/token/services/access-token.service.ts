@@ -9,6 +9,7 @@ import { assertIsDefinedOrThrow } from 'twenty-shared/utils';
 import { isWorkspaceProvisioned } from 'twenty-shared/workspace';
 import { Repository } from 'typeorm';
 
+import { OidcBearerAuthService } from 'src/engine/avora/identity/oidc-bearer-auth.service';
 import {
   AuthException,
   AuthExceptionCode,
@@ -49,6 +50,7 @@ export class AccessTokenService {
     private readonly userWorkspaceRepository: Repository<UserWorkspaceEntity>,
     private readonly userSessionService: UserSessionService,
     private readonly userSessionCookieService: UserSessionCookieService,
+    private readonly oidcBearerAuthService: OidcBearerAuthService,
   ) {}
 
   private async resolveTokenSubject(
@@ -201,6 +203,29 @@ export class AccessTokenService {
         // reopen the XSS-exfiltration surface cookie sessions close.
         throw new AuthException(
           'Session tokens are only accepted from the session cookie',
+          AuthExceptionCode.UNAUTHENTICATED,
+        );
+      }
+
+      // This distribution: a token from a bound identity provider is
+      // verified and mapped there, and is never retried as an upstream token.
+      const route = this.oidcBearerAuthService.route(
+        token,
+        this.twentyConfigService.get('SERVER_URL'),
+      );
+
+      if (route === 'oidc') {
+        const payload = await this.oidcBearerAuthService.authenticate(
+          token,
+          request,
+        );
+
+        return this.jwtStrategy.validate(payload);
+      }
+
+      if (route === 'refuse') {
+        throw new AuthException(
+          'Token invalid.',
           AuthExceptionCode.UNAUTHENTICATED,
         );
       }

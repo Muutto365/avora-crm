@@ -23,4 +23,5 @@ export const WORKSPACE_ENTITY_NON_CACHED_PROPERTIES = [
   'defaultRole',
   'workspaceCustomApplication',
   'applications',
+  'tenantId',
 ] as const satisfies ReadonlyArray<keyof WorkspaceEntity>;

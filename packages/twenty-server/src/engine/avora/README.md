@@ -23,3 +23,11 @@ Directories:
 - `sso/`: a read-only mapping of the existing identity-provider table.
 - `usage/`: the usage categories the usage-limit code refers to.
 - `auth/`: the available-workspaces types the sign-in screens query.
+- `identity/`: sign-in by bearer access tokens from the platform's OIDC
+  identity provider. A token from a bound issuer is verified locally against
+  the issuer's published keys (signature, issuer, audience, client, token
+  type, expiry, verified email), mapped to a tenant through the bindings in
+  `AVORA_TENANT_BINDINGS`, and to a user through `core.avoraIdentityBinding`
+  (issuer and subject, never email). The tenant's workspace must already
+  exist; the person's client role decides their role in it on every request,
+  and no role grants nothing.

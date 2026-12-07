@@ -55,6 +55,10 @@ jobs:
       IS_WORKSPACE_CREATION_LIMITED_TO_SERVER_ADMINS: "false"
       AUTH_PASSWORD_ENABLED: "true"
       STORAGE_TYPE: local
+      # The OIDC bearer path, bound to the loopback test issuer that
+      # oidc-bearer-test.mjs runs (it checks this value matches).
+      AVORA_TENANT_BINDINGS: '[{"issuer":"http://127.0.0.1:8099/fixed","jwks_url":"http://127.0.0.1:8099/fixed/keys","mode":"fixed","tenant_id":"a1b2c3d4-0000-4000-8000-00000000000a"},{"issuer":"http://127.0.0.1:8099/organizations","jwks_url":"http://127.0.0.1:8099/organizations/keys","mode":"organization"}]'
+      AVORA_OIDC_CLIENTS: hub-staff,hub-tenant
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -81,6 +85,11 @@ jobs:
 
       - name: Build libraries
         run: npx nx run-many -t build -p twenty-shared twenty-emails twenty-client-sdk
+
+      # The unit tests of this distribution's own code (engine/avora).
+      - name: Unit tests (engine/avora)
+        working-directory: packages/twenty-server
+        run: npx jest src/engine/avora --config jest.config.mjs --ci --reporters=default
 
       - name: Typecheck twenty-shared
         working-directory: packages/twenty-shared
@@ -130,6 +139,11 @@ jobs:
         env:
           BOOT_STATE_FILE: ${{ runner.temp }}/boot-state.json
         run: node .github/scripts/boot-test.mjs
+
+      - name: OIDC bearer checks
+        env:
+          BOOT_STATE_FILE: ${{ runner.temp }}/boot-state.json
+        run: node .github/scripts/oidc-bearer-test.mjs
 
       - name: Seed a row-level predicate
         env:

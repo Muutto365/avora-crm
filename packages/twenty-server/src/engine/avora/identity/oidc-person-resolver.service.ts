@@ -1,0 +1,309 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+
+import { createHash } from 'crypto';
+
+import { isDefined } from 'twenty-shared/utils';
+import { WorkspaceActivationStatus } from 'twenty-shared/workspace';
+import { type DataSource, type EntityManager, Repository } from 'typeorm';
+
+import { AvoraIdentityBindingEntity } from 'src/engine/avora/identity/avora-identity-binding.entity';
+import { type CrmRoleKey } from 'src/engine/avora/identity/oidc-claims.util';
+import { type VerifiedOidcPerson } from 'src/engine/avora/identity/oidc-token-verifier';
+import {
+  AuthException,
+  AuthExceptionCode,
+} from 'src/engine/core-modules/auth/auth.exception';
+import { type AccessTokenJwtPayload } from 'src/engine/core-modules/auth/types/access-token-jwt-payload.type';
+import { JwtTokenTypeEnum } from 'src/engine/core-modules/auth/types/jwt-token-type.enum';
+import { UserWorkspaceService } from 'src/engine/core-modules/user-workspace/user-workspace.service';
+import { UserWorkspaceEntity } from 'src/engine/core-modules/user-workspace/user-workspace.entity';
+import { UserEntity } from 'src/engine/core-modules/user/user.entity';
+import { AuthProviderEnum } from 'src/engine/core-modules/workspace/types/workspace.type';
+import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
+import { MEMBER_ROLE_LABEL } from 'src/engine/metadata-modules/permissions/constants/member-role-label.constants';
+import { RoleTargetService } from 'src/engine/metadata-modules/role-target/services/role-target.service';
+import { RoleEntity } from 'src/engine/metadata-modules/role/role.entity';
+import { WorkspaceCacheService } from 'src/engine/workspace-cache/services/workspace-cache.service';
+import { STANDARD_ROLE } from 'src/engine/workspace-manager/twenty-standard-application/constants/standard-role.constant';
+
+const ROLE_ID_CACHE_TTL_MS = 5 * 60_000;
+
+const forbidden = (message: string) =>
+  new AuthException(message, AuthExceptionCode.FORBIDDEN_EXCEPTION);
+
+// core.user.email is unique among live users; the identity provider's
+// address is not an identifier here (two issuers, or a recreated account,
+// can present the same one). Every bound user gets an address derived from
+// (issuer, subject) that no person can register; the real address is shown
+// on the workspace member only.
+export const boundUserEmail = (issuer: string, subject: string): string =>
+  `${createHash('sha256').update(`${issuer}\n${subject}`).digest('hex').slice(0, 32)}@users.invalid`;
+
+@Injectable()
+export class OidcPersonResolverService {
+  private readonly logger = new Logger(OidcPersonResolverService.name);
+  private readonly roleIdCache = new Map<
+    string,
+    { roleIds: Record<CrmRoleKey, string | undefined>; loadedAt: number }
+  >();
+
+  constructor(
+    @InjectRepository(AvoraIdentityBindingEntity)
+    private readonly bindingRepository: Repository<AvoraIdentityBindingEntity>,
+    @InjectRepository(UserEntity)
+    private readonly userRepository: Repository<UserEntity>,
+    @InjectRepository(UserWorkspaceEntity)
+    private readonly userWorkspaceRepository: Repository<UserWorkspaceEntity>,
+    @InjectRepository(WorkspaceEntity)
+    private readonly workspaceRepository: Repository<WorkspaceEntity>,
+    @InjectRepository(RoleEntity)
+    private readonly roleRepository: Repository<RoleEntity>,
+    @InjectDataSource()
+    private readonly coreDataSource: DataSource,
+    private readonly userWorkspaceService: UserWorkspaceService,
+    private readonly roleTargetService: RoleTargetService,
+    private readonly workspaceCacheService: WorkspaceCacheService,
+  ) {}
+
+  // Checks run before any write: no role, or no active workspace for the
+  // tenant, is refused without creating anything. Workspaces are only ever
+  // created by provisioning, never here.
+  async resolve(person: VerifiedOidcPerson): Promise<AccessTokenJwtPayload> {
+    if (!isDefined(person.role)) {
+      throw forbidden('No role in this application');
+    }
+
+    const workspace = await this.workspaceRepository.findOne({
+      where: { tenantId: person.tenantId },
+    });
+
+    if (
+      !isDefined(workspace) ||
+      workspace.activationStatus !== WorkspaceActivationStatus.ACTIVE
+    ) {
+      throw forbidden('Tenant is not provisioned');
+    }
+
+    const roleId = (await this.roleIdsFor(workspace.id))[person.role];
+
+    if (!isDefined(roleId)) {
+      this.logger.error(
+        `Workspace ${workspace.id} has no ${person.role} role to map to`,
+      );
+      throw forbidden('Role is not available in this workspace');
+    }
+
+    const user = await this.ensureUser(person);
+    const { userWorkspaceId, workspaceMemberId } = await this.ensureMembership(
+      user,
+      workspace.id,
+      person,
+      roleId,
+    );
+
+    return {
+      sub: user.id,
+      userId: user.id,
+      workspaceId: workspace.id,
+      userWorkspaceId,
+      workspaceMemberId,
+      type: JwtTokenTypeEnum.ACCESS,
+      authProvider: AuthProviderEnum.SSO,
+      isImpersonating: false,
+    };
+  }
+
+  private async roleIdsFor(
+    workspaceId: string,
+  ): Promise<Record<CrmRoleKey, string | undefined>> {
+    const cached = this.roleIdCache.get(workspaceId);
+
+    if (
+      isDefined(cached) &&
+      Date.now() - cached.loadedAt < ROLE_ID_CACHE_TTL_MS
+    ) {
+      return cached.roleIds;
+    }
+
+    const [adminRole, memberRole] = await Promise.all([
+      this.roleRepository.findOne({
+        where: {
+          workspaceId,
+          universalIdentifier: STANDARD_ROLE.admin.universalIdentifier,
+        },
+      }),
+      this.roleRepository.findOne({
+        where: { workspaceId, label: MEMBER_ROLE_LABEL },
+      }),
+    ]);
+
+    const roleIds = { admin: adminRole?.id, member: memberRole?.id };
+
+    this.roleIdCache.set(workspaceId, { roleIds, loadedAt: Date.now() });
+
+    return roleIds;
+  }
+
+  // Serialises first-sight work for one key across replicas; the lock is
+  // released when the transaction ends.
+  private withLock<TResult>(
+    key: string,
+    work: (manager: EntityManager) => Promise<TResult>,
+  ): Promise<TResult> {
+    return this.coreDataSource.transaction(async (manager) => {
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `avora-identity:${key}`,
+      ]);
+
+      return work(manager);
+    });
+  }
+
+  private async ensureUser(person: VerifiedOidcPerson): Promise<UserEntity> {
+    const where = { issuer: person.issuer, subject: person.subject };
+    const binding = await this.bindingRepository.findOne({ where });
+
+    const userId = isDefined(binding)
+      ? binding.userId
+      : await this.withLock(`${person.issuer}\n${person.subject}`, async (manager) => {
+          const existing = await manager.findOne(AvoraIdentityBindingEntity, {
+            where,
+          });
+
+          if (isDefined(existing)) {
+            return existing.userId;
+          }
+
+          const created = await manager.save(
+            UserEntity,
+            manager.create(UserEntity, {
+              email: boundUserEmail(person.issuer, person.subject),
+              firstName: person.firstName,
+              lastName: person.lastName,
+              isEmailVerified: true,
+              canImpersonate: false,
+              canAccessFullAdminPanel: false,
+            }),
+          );
+
+          await manager.insert(AvoraIdentityBindingEntity, {
+            ...where,
+            userId: created.id,
+          });
+
+          return created.id;
+        });
+
+    const user = await this.userRepository.findOne({ where: { id: userId } });
+
+    if (!isDefined(user) || user.disabled) {
+      throw forbidden('Account is not available');
+    }
+
+    return user;
+  }
+
+  private async readMembership(workspaceId: string, userId: string) {
+    const userWorkspace = await this.userWorkspaceRepository.findOne({
+      where: { userId, workspaceId },
+    });
+
+    const { flatWorkspaceMemberMaps, userWorkspaceRoleMap } =
+      await this.workspaceCacheService.getOrRecompute(workspaceId, [
+        'flatWorkspaceMemberMaps',
+        'userWorkspaceRoleMap',
+      ]);
+
+    return {
+      userWorkspace,
+      workspaceMemberId: flatWorkspaceMemberMaps.idByUserId[userId],
+      currentRoleId: isDefined(userWorkspace)
+        ? userWorkspaceRoleMap[userWorkspace.id]
+        : undefined,
+    };
+  }
+
+  // The identity provider is the source of roles: the mapped role is checked
+  // on every request and written only when it differs, so a role removed
+  // there is removed here on the next request.
+  private async ensureMembership(
+    user: UserEntity,
+    workspaceId: string,
+    person: VerifiedOidcPerson,
+    roleId: string,
+  ): Promise<{ userWorkspaceId: string; workspaceMemberId: string }> {
+    const current = await this.readMembership(workspaceId, user.id);
+
+    if (
+      isDefined(current.userWorkspace) &&
+      isDefined(current.workspaceMemberId) &&
+      current.currentRoleId === roleId
+    ) {
+      return {
+        userWorkspaceId: current.userWorkspace.id,
+        workspaceMemberId: current.workspaceMemberId,
+      };
+    }
+
+    await this.withLock(`${user.id}\n${workspaceId}`, async () => {
+      const locked = await this.readMembership(workspaceId, user.id);
+
+      const userWorkspace =
+        locked.userWorkspace ??
+        (await this.userWorkspaceService.create({
+          userId: user.id,
+          workspaceId,
+          isExistingUser: true,
+        }));
+
+      if (!isDefined(locked.workspaceMemberId)) {
+        await this.userWorkspaceService.createWorkspaceMember(workspaceId, {
+          id: user.id,
+          firstName: user.firstName,
+          lastName: user.lastName,
+          email: person.email ?? user.email,
+          locale: user.locale,
+        });
+      }
+
+      if (locked.currentRoleId !== roleId) {
+        // Written directly, not through the role-assignment API: that API
+        // refuses to demote the last admin, but here the identity provider
+        // decides, and a demotion there must take effect.
+        await this.roleTargetService.createMany({
+          createRoleTargetInputs: [
+            {
+              roleId,
+              targetId: userWorkspace.id,
+              targetMetadataForeignKey: 'userWorkspaceId',
+            },
+          ],
+          workspaceId,
+        });
+      }
+
+      await this.workspaceCacheService.invalidateAndRecompute(workspaceId, [
+        'flatWorkspaceMemberMaps',
+        'userWorkspaceRoleMap',
+      ]);
+    });
+
+    const settled = await this.readMembership(workspaceId, user.id);
+
+    if (
+      !isDefined(settled.userWorkspace) ||
+      !isDefined(settled.workspaceMemberId)
+    ) {
+      throw new AuthException(
+        'Membership could not be created',
+        AuthExceptionCode.INTERNAL_SERVER_ERROR,
+      );
+    }
+
+    return {
+      userWorkspaceId: settled.userWorkspace.id,
+      workspaceMemberId: settled.workspaceMemberId,
+    };
+  }
+}
