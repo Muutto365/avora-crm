@@ -77,11 +77,6 @@ export const typeORMCoreModuleOptions: TypeOrmModuleOptions = {
     query_timeout: Number(process.env.PG_DATABASE_PRIMARY_TIMEOUT_MS ?? 10000),
     idleTimeoutMillis: Number(process.env.PG_POOL_IDLE_TIMEOUT_MS ?? 600000),
     allowExitOnIdle: process.env.PG_POOL_ALLOW_EXIT_ON_IDLE === 'true',
-    // A request waits this long for a pooled connection, then fails,
-    // rather than queueing forever behind an exhausted pool.
-    connectionTimeoutMillis: Number(
-      process.env.PG_POOL_ACQUIRE_TIMEOUT_MS ?? 15000,
-    ),
   },
 };
 
