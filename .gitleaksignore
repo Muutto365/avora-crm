@@ -1,0 +1,46 @@
+# Findings in the upstream import commit only: upstream's own test fixtures,
+# mocks and documentation examples, public upstream. Pinned by exact
+# fingerprint, so any other finding still fails the scan.
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/create-twenty-app/src/constants/template/vitest.config.ts:jwt:7
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-apps/examples/document-generator/vitest.config.ts:jwt:7
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-apps/examples/hello-world/vitest.config.ts:jwt:16
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-apps/examples/postcard/vitest.config.ts:jwt:6
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-apps/internal/twenty-partners/vitest.config.ts:jwt:7
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-apps/public/call-recorder/vitest.config.ts:jwt:7
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-apps/public/discord/vitest.config.ts:jwt:7
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-apps/public/exa/vitest.config.ts:jwt:7
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-apps/public/fireflies/vitest.config.ts:jwt:7
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-apps/public/last-contact/vitest.config.ts:jwt:7
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-apps/public/linear/vitest.config.ts:jwt:7
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-apps/public/people-data-labs/vitest.config.ts:jwt:7
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-apps/public/slack/vitest.config.ts:jwt:7
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-docs/l/tr/developers/self-host/capabilities/setup.mdx:generic-api-key:300
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-front/src/modules/auth/hooks/__mocks__/useAuth.ts:jwt:21
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-front/src/modules/settings/developers/components/__stories__/ApiKeyInput.stories.tsx:jwt:13
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-front/src/testing/mock-data/jwt.ts:jwt:2
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-front/src/testing/mock-data/publicWorkspaceDataBySubdomain.ts:jwt:7
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-sdk/src/cli/constants/dev-api-key.ts:jwt:5
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-sdk/vitest.e2e.config.ts:jwt:25
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/src/engine/core-modules/enterprise/constants/enterprise-public-key.constant.ts:jwt:25
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/src/engine/core-modules/file/files-field/utils/__tests__/extract-file-id-from-url.util.spec.ts:jwt:47
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/src/engine/core-modules/secret-encryption/utils/__tests__/decrypt-aes-gcm-v2-or-throw.util.spec.ts:generic-api-key:9
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/src/engine/core-modules/secret-encryption/utils/__tests__/encrypt-aes-gcm-v2.util.spec.ts:generic-api-key:5
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/src/engine/core-modules/two-factor-authentication/dto/delete-two-factor-authentication-method.input.spec.ts:generic-api-key:103
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/src/engine/workspace-manager/standard-objects-prefill-data/utils/prefill-opportunities.util.ts:generic-api-key:25
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/src/modules/messaging/message-import-manager/drivers/microsoft/mocks/microsoft-api-examples.ts:generic-api-key:107
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/src/modules/messaging/message-import-manager/drivers/microsoft/mocks/microsoft-api-examples.ts:generic-api-key:196
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/src/modules/messaging/message-import-manager/drivers/microsoft/mocks/microsoft-api-examples.ts:generic-api-key:38
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/test/integration/constants/test-tokens.json:jwt:2
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/test/integration/constants/test-tokens.json:jwt:3
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/test/integration/constants/test-tokens.json:jwt:4
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/test/integration/constants/test-tokens.json:jwt:5
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/test/integration/constants/test-tokens.json:jwt:6
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/test/integration/constants/test-tokens.json:jwt:7
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/test/integration/constants/test-tokens.json:jwt:8
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/test/integration/graphql/codegen/index.ts:jwt:17
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/test/integration/graphql/suites/auth/jwt-key-rotation/jwt-key-rotation.fixture.ts:private-key:1
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-server/test/integration/upgrade/suites/2-5-instance-command-slow-1798000007000-encrypt-signing-key-private-keys.integration-spec.ts:private-key:103
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-shared/src/constants/SystemPermissionFlag.ts:generic-api-key:4
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-website/src/app/api/client-brief/route.test.ts:generic-api-key:66
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-website/src/app/api/partner-application/route.test.ts:generic-api-key:65
+cb3047400d5207277a94f45e4430c9c9bcdff398:packages/twenty-zapier/src/utils/getBundleForTest.ts:jwt:6
