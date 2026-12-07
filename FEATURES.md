@@ -26,7 +26,13 @@ marked *to decide* are not settled yet.
 |---|---|---|
 | Workflows and automation | Workflow modules, workflow API and webhook routes, the worker's workflow queue and the five workflow scheduled jobs are unwired; the record APIs refuse workflow objects; new workspaces get no sample workflows and no workflows navigation folder | A separate automation service |
 | AI chat, agents and the built-in MCP servers | Credit-gated in this distribution, so unavailable; not yet unwired | A separate agent service and our own MCP endpoints |
-| Google and Microsoft sign-in | Configuration (off by default) | The central identity provider |
+| Upstream sign-in and accounts: password sign-in, sign-up and reset, the account lookup, login tokens, one-time codes, token renewal, session cookies and upstream access tokens | The resolver operations and REST routes are refused (a global guard; GraphQL answers "is not available in this distribution", REST 404); only bearer tokens from a bound OIDC provider, API keys and application tokens authenticate | The central identity provider (OIDC bearer tokens) |
+| Google and Microsoft sign-in, and their mail and calendar connection flows | Routes refused by the same guard; configuration off by default | The central identity provider |
+| Two-factor authentication | All operations refused | The central identity provider |
+| Impersonation | All operations refused | None in the application |
+| The upstream OAuth server, client registration and discovery documents | Token, registration, discovery and well-known routes refused | The central identity provider |
+| Creating, activating and deleting workspaces by people; the public workspace query | Operations refused | Workspaces are created only through the internal provisioning endpoint (`PUT /internal/avora/v1/tenants/{tenant_id}`), one per tenant |
+| The client configuration endpoint, mail-provider webhooks, unsubscribe links, app-registration claims and the marketplace's public catalogue | Routes refused | Not needed without the web client and mail sync |
 | Getting-started and marketplace catalogue | *to do*: not yet closed | |
 | Mail and calendar sync with Google and Microsoft | Not offered: configuration (all four mail and calendar providers off by default); *to do*: entry points not yet closed | The central mail service. The CRM links to mail threads by reference and shows them from that service; it keeps no copy of mail |
 

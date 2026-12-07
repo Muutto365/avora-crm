@@ -22,8 +22,6 @@ import { JwtTokenTypeEnum } from 'src/engine/core-modules/auth/types/jwt-token-t
 import { type PlaygroundTokenJwtPayload } from 'src/engine/core-modules/auth/types/playground-token-jwt-payload.type';
 import { JwtWrapperService } from 'src/engine/core-modules/jwt/services/jwt-wrapper.service';
 import { TwentyConfigService } from 'src/engine/core-modules/twenty-config/twenty-config.service';
-import { UserSessionService } from 'src/engine/core-modules/user-session/services/user-session.service';
-import { UserSessionCookieService } from 'src/engine/core-modules/user-session/services/user-session-cookie.service';
 import { isUserSessionToken } from 'src/engine/core-modules/user-session/utils/is-user-session-token.util';
 import { UserWorkspaceEntity } from 'src/engine/core-modules/user-workspace/user-workspace.entity';
 import { UserWorkspaceNotFoundDefaultError } from 'src/engine/core-modules/user-workspace/user-workspace.exception';
@@ -48,8 +46,6 @@ export class AccessTokenService {
     private readonly workspaceOrmManager: WorkspaceOrmManager,
     @InjectRepository(UserWorkspaceEntity)
     private readonly userWorkspaceRepository: Repository<UserWorkspaceEntity>,
-    private readonly userSessionService: UserSessionService,
-    private readonly userSessionCookieService: UserSessionCookieService,
     private readonly oidcBearerAuthService: OidcBearerAuthService,
   ) {}
 
@@ -223,7 +219,20 @@ export class AccessTokenService {
         return this.jwtStrategy.validate(payload);
       }
 
-      if (route === 'refuse') {
+      // Of upstream's own tokens only API keys and installed apps' tokens
+      // are accepted. Access, playground and workspace-agnostic tokens come
+      // from upstream sign-in flows, which are closed here; refusing them
+      // keeps them closed even if one is minted.
+      const upstreamType = this.jwtWrapperService.decode<{ type?: unknown } | null>(
+        token,
+        { json: true },
+      )?.type;
+
+      if (
+        route === 'refuse' ||
+        (upstreamType !== JwtTokenTypeEnum.API_KEY &&
+          upstreamType !== JwtTokenTypeEnum.APPLICATION_ACCESS)
+      ) {
         throw new AuthException(
           'Token invalid.',
           AuthExceptionCode.UNAUTHENTICATED,
@@ -233,32 +242,11 @@ export class AccessTokenService {
       return this.validateToken(token);
     }
 
-    const sessionToken =
-      this.userSessionCookieService.extractSessionTokenFromRequest(request);
-
-    if (sessionToken) {
-      return this.validateSessionToken(sessionToken);
-    }
-
+    // No session cookies: this distribution has no browser client of its
+    // own, and every caller presents a bearer token.
     throw new AuthException(
       'Missing authentication token',
-      AuthExceptionCode.FORBIDDEN_EXCEPTION,
+      AuthExceptionCode.UNAUTHENTICATED,
     );
-  }
-
-  private async validateSessionToken(
-    sessionToken: string,
-  ): Promise<AuthContext> {
-    const { payload, authenticatedAt } =
-      await this.userSessionService.resolveSession(sessionToken);
-
-    const context = await this.jwtStrategy.validate(payload);
-
-    return {
-      ...context,
-      workspaceMemberId:
-        context.workspaceMemberId ?? context.workspaceMember?.id,
-      authenticatedAt,
-    };
   }
 }

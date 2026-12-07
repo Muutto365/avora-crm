@@ -1,0 +1,27 @@
+import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+
+import { AvoraProvisioningController } from 'src/engine/avora/provisioning/avora-provisioning.controller';
+import { AvoraProvisioningService } from 'src/engine/avora/provisioning/avora-provisioning.service';
+import { CoreEntityCacheModule } from 'src/engine/core-entity-cache/core-entity-cache.module';
+import { ApplicationModule } from 'src/engine/core-modules/application/application.module';
+import { UserWorkspaceModule } from 'src/engine/core-modules/user-workspace/user-workspace.module';
+import { UserWorkspaceEntity } from 'src/engine/core-modules/user-workspace/user-workspace.entity';
+import { UserEntity } from 'src/engine/core-modules/user/user.entity';
+import { WorkspaceModule } from 'src/engine/core-modules/workspace/workspace.module';
+import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
+import { WorkspaceCacheModule } from 'src/engine/workspace-cache/workspace-cache.module';
+
+@Module({
+  imports: [
+    TypeOrmModule.forFeature([WorkspaceEntity, UserEntity, UserWorkspaceEntity]),
+    ApplicationModule,
+    UserWorkspaceModule,
+    WorkspaceModule,
+    WorkspaceCacheModule,
+    CoreEntityCacheModule,
+  ],
+  controllers: [AvoraProvisioningController],
+  providers: [AvoraProvisioningService],
+})
+export class AvoraProvisioningModule {}
