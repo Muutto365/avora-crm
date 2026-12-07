@@ -24,10 +24,7 @@ env:
 jobs:
   build-and-boot:
     name: Typecheck, build and boot
-    # The privileged fallback set, opted into per job. Under the default
-    # sandboxed runners the dependency install never completes: the runner
-    # was lost about twelve minutes in, three times.
-    runs-on: mira-ci-privileged
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     services:
       postgres:
@@ -63,14 +60,18 @@ jobs:
         with:
           persist-credentials: false
 
+      # The hosted runner's disk is too small for the full dependency tree
+      # until its preinstalled toolchains are removed.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: .nvmrc
 
-      # The repository's own Yarn release, run directly: Corepack would
-      # fetch Yarn from a host the runners cannot reach. Only the server's
-      # workspaces are installed, and the cache is dropped afterwards: the
-      # runner's work area counts against its memory limit.
+      # The repository's own Yarn release, run directly, so the build does
+      # not depend on Corepack fetching one. Only the server's workspaces
+      # are installed, and the cache is dropped afterwards to save disk.
       - name: Install dependencies
         run: >-
           node .yarn/releases/yarn-4.13.0.cjs workspaces focus twenty
@@ -165,22 +166,25 @@ jobs:
 
   web-client:
     name: Typecheck and build the web client
-    # Same fallback runner set as the server job (the install does not
-    # finish on the sandboxed set). The build itself needs a 1.5 GB heap
-    # locally; 2 GB leaves headroom.
-    runs-on: mira-ci-privileged
+    # The build needs about a 1.5 GB heap; 2 GB leaves headroom.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
+      # The hosted runner's disk is too small for the full dependency tree
+      # until its preinstalled toolchains are removed.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: .nvmrc
 
       # Build scripts call `yarn`; provide the repository's own release
-      # (Corepack would fetch Yarn from a host the runners cannot reach).
+      # rather than having Corepack fetch one.
       - name: Put the repository's Yarn on PATH
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
