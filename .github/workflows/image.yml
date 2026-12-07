@@ -4,6 +4,10 @@ name: Server image
 # web client is shipped). Pull requests only build it. A push to main also
 # publishes it to ghcr.io/muutto365/avora-crm, tagged `sha-<full commit>`;
 # deployments pin the digest that tag resolves to.
+#
+# The build job never holds registry write access. Publishing is a separate
+# job that runs on main only, after the build, and rebuilds from the layer
+# cache the build job wrote; it alone has `packages: write`.
 
 on:
   push:
@@ -18,16 +22,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  image:
-    name: Build (and on main, publish) the server image
+  build:
+    name: Build the server image
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: read
-      packages: write
     env:
       IMAGE: ghcr.io/muutto365/avora-crm
-      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      ON_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -51,27 +54,17 @@ jobs:
           esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$IMAGE:sha-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "created=$(git log -1 --format=%cI)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Log in to the registry
-        if: env.PUBLISH == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build${{ github.event_name == 'push' && ' and push' || '' }}
-        id: build
+      - name: Build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: packages/twenty-docker/twenty/Dockerfile
           target: twenty-server
           platforms: linux/amd64
-          push: ${{ env.PUBLISH == 'true' }}
           tags: ${{ steps.meta.outputs.tag }}
           build-args: |
             APP_VERSION=${{ steps.meta.outputs.version }}
@@ -83,16 +76,85 @@ jobs:
             org.opencontainers.image.created=${{ steps.meta.outputs.created }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
             org.opencontainers.image.description=avora-crm server image (no web client).
+          push: false
           cache-from: type=gha
-          cache-to: ${{ env.PUBLISH == 'true' && 'type=gha,mode=max' || '' }}
+          cache-to: ${{ env.ON_MAIN == 'true' && 'type=gha,mode=max' || '' }}
+
+  publish:
+    name: Publish the server image
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/muutto365/avora-crm
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      # The hosted runner's disk is too small for the build's dependency
+      # layers until its preinstalled toolchains are removed.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+
+      # APP_VERSION must be semver (the server validates it); it is the
+      # upstream release this fork is based on, read from UPSTREAM.
+      - name: Image metadata
+        id: meta
+        run: |
+          set -eu
+          version=$(sed -n 's|^tag: twenty/v\([0-9][0-9.]*\)$|\1|p' UPSTREAM)
+          case "$version" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "could not read the upstream version from UPSTREAM" >&2; exit 1 ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$IMAGE:sha-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "created=$(git log -1 --format=%cI)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to the registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Every layer comes from the cache the build job just wrote, so this
+      # assembles and pushes the image the build job produced.
+      - name: Push
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: packages/twenty-docker/twenty/Dockerfile
+          target: twenty-server
+          platforms: linux/amd64
+          tags: ${{ steps.meta.outputs.tag }}
+          build-args: |
+            APP_VERSION=${{ steps.meta.outputs.version }}
+          # Overrides the upstream labels the Dockerfile sets, so the
+          # package links to this repository and names the exact commit.
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.meta.outputs.created }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.description=avora-crm server image (no web client).
+          push: true
+          cache-from: type=gha
 
       - name: Published image
-        if: env.PUBLISH == 'true'
         run: |
           {
             echo "### Published"
             echo
             echo "\`${{ steps.meta.outputs.tag }}\`"
             echo
-            echo "Digest: \`${{ steps.build.outputs.digest }}\`"
+            echo "Digest: \`${{ steps.push.outputs.digest }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
