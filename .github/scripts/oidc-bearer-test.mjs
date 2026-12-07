@@ -4,7 +4,7 @@
 // here is a committed secret), serves them as key sets on loopback, and
 // mints access tokens. The server must be started with
 //   AVORA_TENANT_BINDINGS = the two bindings in BINDINGS below
-//   AVORA_OIDC_CLIENTS    = hub-staff,hub-tenant
+//   AVORA_OIDC_CLIENTS    = staff-client,tenant-client
 // The workspace from boot-test.mjs (BOOT_STATE_FILE) is given tenant A
 // directly in the database; tenant B has no workspace.
 //
@@ -66,7 +66,7 @@ const personClaims = ({ issuer = ORG_ISSUER, sub, roles = ['crm-member'], tenant
   iss: issuer,
   sub,
   aud: ['avora-crm', 'account'],
-  azp: issuer === FIXED_ISSUER ? 'hub-staff' : 'hub-tenant',
+  azp: issuer === FIXED_ISSUER ? 'staff-client' : 'tenant-client',
   typ: 'Bearer',
   iat: now(),
   exp: now() + 600,

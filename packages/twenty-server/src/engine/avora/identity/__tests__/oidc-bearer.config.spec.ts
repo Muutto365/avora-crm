@@ -21,7 +21,7 @@ const orgBinding = {
 const parse = (bindings: unknown, extra: Record<string, string> = {}) =>
   parseOidcBearerConfig({
     AVORA_TENANT_BINDINGS: JSON.stringify(bindings),
-    AVORA_OIDC_CLIENTS: 'hub-staff, hub-tenant',
+    AVORA_OIDC_CLIENTS: 'staff-client, tenant-client',
     SERVER_URL: 'http://localhost:3000',
     ...extra,
   });
@@ -38,7 +38,7 @@ describe('parseOidcBearerConfig', () => {
   it('parses both binding modes, the client list and the default audience', () => {
     expect(parse([fixedBinding, orgBinding])).toEqual({
       audience: 'avora-crm',
-      allowedClients: ['hub-staff', 'hub-tenant'],
+      allowedClients: ['staff-client', 'tenant-client'],
       bindings: [
         {
           issuer: 'https://id.example.test/fixed',

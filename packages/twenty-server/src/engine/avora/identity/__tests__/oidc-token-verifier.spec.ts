@@ -34,7 +34,7 @@ const strangerKey = makeKey('fixed-1');
 
 const config: OidcBearerConfig = {
   audience: 'avora-crm',
-  allowedClients: ['hub-staff', 'hub-tenant'],
+  allowedClients: ['staff-client', 'tenant-client'],
   bindings: [
     {
       issuer: FIXED_ISSUER,
@@ -68,7 +68,7 @@ const baseClaims = (overrides: Record<string, unknown> = {}) => ({
   iss: FIXED_ISSUER,
   sub: 'b1f0a3c2-1111-4222-8333-944455556666',
   aud: ['avora-crm', 'account'],
-  azp: 'hub-staff',
+  azp: 'staff-client',
   typ: 'Bearer',
   iat: NOW / 1000 - 10,
   exp: NOW / 1000 + 300,
@@ -83,7 +83,7 @@ const baseClaims = (overrides: Record<string, unknown> = {}) => ({
 const orgClaims = (overrides: Record<string, unknown> = {}) =>
   baseClaims({
     iss: ORG_ISSUER,
-    azp: 'hub-tenant',
+    azp: 'tenant-client',
     resource_access: undefined,
     organization: {
       [TENANT_A]: {
