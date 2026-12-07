@@ -33,7 +33,7 @@ marked *to decide* are not settled yet.
 | The upstream OAuth server, client registration and discovery documents | Token, registration, discovery and well-known routes refused | The central identity provider |
 | Creating, activating and deleting workspaces by people; the public workspace query | Operations refused | Workspaces are created only through the internal provisioning endpoint (`PUT /internal/avora/v1/tenants/{tenant_id}`), one per tenant |
 | The client configuration endpoint, mail-provider webhooks, unsubscribe links, app-registration claims and the marketplace's public catalogue | Routes refused | Not needed without the web client and mail sync |
-| Getting-started and marketplace catalogue | *to do*: not yet closed | |
+| Getting-started and marketplace catalogue | The marketplace's public catalogue is refused (see above); *to do*: the signed-in catalogue and getting-started are not yet closed | |
 | Mail and calendar sync with Google and Microsoft | Not offered: configuration (all four mail and calendar providers off by default); *to do*: entry points not yet closed | The central mail service. The CRM links to mail threads by reference and shows them from that service; it keeps no copy of mail |
 
 ## Removed
@@ -42,7 +42,7 @@ marked *to decide* are not settled yet.
 |---|---|---|
 | Billing, plans, credits, usage-based charges | Commercial in upstream | Central billing; seats are counted from the identity provider |
 | Workspace cap without a licence key | Licence enforcement | No cap |
-| Per-workspace SSO (SAML/OIDC configured in the app) | Commercial in upstream | The central identity provider (single sign-on for every workspace, coming next) |
+| Per-workspace SSO (SAML/OIDC configured in the app) | Commercial in upstream | The central identity provider (OIDC bearer tokens for every workspace) |
 | Custom domains and hostname management | Commercial in upstream | The hosting edge |
 | Row-level permissions and record sharing | Commercial in upstream | Planned as an adapter over the identity provider's roles and groups |
 | Audit and event-log viewer | Commercial in upstream | A central audit log |

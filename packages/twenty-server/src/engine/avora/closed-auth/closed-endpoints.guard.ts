@@ -39,6 +39,6 @@ export class ClosedEndpointsGuard implements CanActivate {
       throw new RemovedFeatureError(endpointClass.name, handler.name);
     }
 
-    throw new NotFoundException();
+    throw new NotFoundException('Not available in this distribution');
   }
 }

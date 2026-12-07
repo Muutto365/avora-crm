@@ -1,3 +1,5 @@
+import { GUARDS_METADATA, METHOD_METADATA } from '@nestjs/common/constants';
+
 import { readdirSync, readFileSync } from 'fs';
 import { join, relative, resolve } from 'path';
 
@@ -7,10 +9,18 @@ import {
 } from 'src/engine/avora/closed-auth/closed-endpoints';
 import { AuthResolver } from 'src/engine/core-modules/auth/auth.resolver';
 import { GoogleAuthController } from 'src/engine/core-modules/auth/controllers/google-auth.controller';
+import { FileController } from 'src/engine/core-modules/file/controllers/file.controller';
 import { HealthController } from 'src/engine/core-modules/health/controllers/health.controller';
 import { ImpersonationResolver } from 'src/engine/core-modules/impersonation/impersonation.resolver';
 import { TwoFactorAuthenticationResolver } from 'src/engine/core-modules/two-factor-authentication/two-factor-authentication.resolver';
 import { WorkspaceResolver } from 'src/engine/core-modules/workspace/workspace.resolver';
+import { PublicEndpointGuard } from 'src/engine/guards/public-endpoint.guard';
+
+const carriesPublicGuard = (target: object): boolean => {
+  const guards: unknown = Reflect.getMetadata(GUARDS_METADATA, target);
+
+  return Array.isArray(guards) && guards.includes(PublicEndpointGuard);
+};
 
 const SOURCE_ROOT = resolve(__dirname, '../../../..');
 
@@ -74,15 +84,57 @@ describe('public endpoints', () => {
     expect(marking).toEqual([...PINNED_PUBLIC_ENDPOINT_FILES].sort());
   });
 
-  it('serves tokenless handlers of these classes only', () => {
-    expect(PUBLIC_ENDPOINT_ALLOWLIST.map((endpoint) => endpoint.name)).toEqual([
-      'HealthController',
-      'FileController',
-      'OpenApiController',
-      'ServerRouteTriggerController',
-      'RouteTriggerController',
-      'AvoraProvisioningController',
+  it('serves these tokenless handlers only', () => {
+    expect(
+      [...PUBLIC_ENDPOINT_ALLOWLIST].map(([endpointClass, methods]) => [
+        endpointClass.name,
+        methods,
+      ]),
+    ).toEqual([
+      ['HealthController', ['check']],
+      ['FileController', ['getApplicationRegistrationAsset', 'getPublicAssets']],
+      [
+        'OpenApiController',
+        ['generateOpenApiSchemaCore', 'generateOpenApiSchemaMetaData'],
+      ],
+      ['ServerRouteTriggerController', ['get', 'post']],
+      ['RouteTriggerController', ['get', 'post', 'put', 'patch', 'delete']],
+      ['AvoraProvisioningController', ['putTenant']],
     ]);
+  });
+
+  it('lists exactly the tokenless route handlers of each allowlisted class', () => {
+    for (const [endpointClass, methods] of PUBLIC_ENDPOINT_ALLOWLIST) {
+      const classIsPublic = carriesPublicGuard(endpointClass);
+      const prototype = endpointClass.prototype as Record<string, unknown>;
+      const publicHandlers = Object.getOwnPropertyNames(prototype)
+        .filter((name) => name !== 'constructor')
+        .filter((name) => {
+          const handler = prototype[name];
+
+          return (
+            typeof handler === 'function' &&
+            Reflect.getMetadata(METHOD_METADATA, handler as object) !==
+              undefined &&
+            (classIsPublic || carriesPublicGuard(handler))
+          );
+        });
+
+      expect([endpointClass.name, publicHandlers.sort()]).toEqual([
+        endpointClass.name,
+        [...methods].sort(),
+      ]);
+    }
+  });
+
+  it('refuses a public handler of an allowlisted class that is not listed', () => {
+    expect(
+      isClosedEndpoint({
+        endpointClass: FileController,
+        method: 'someNewHandler',
+        isPublic: true,
+      }),
+    ).toBe(true);
   });
 
   it.each([
@@ -93,7 +145,7 @@ describe('public endpoints', () => {
     [AuthResolver, 'emailPasswordResetLink', true],
     [AuthResolver, 'checkUserExists', true],
     [WorkspaceResolver, 'getPublicWorkspaceDataByDomain', true],
-    [HealthController, 'get', false],
+    [HealthController, 'check', false],
   ])('a public %p.%s is closed: %s', (endpointClass, method, closed) => {
     expect(
       isClosedEndpoint({ endpointClass, method, isPublic: true }),

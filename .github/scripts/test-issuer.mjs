@@ -2,8 +2,8 @@
 // key sets the server fetches, and access tokens shaped as the platform's
 // identity provider issues them.
 //
-// Keys are generated at run time into the runner's temporary directory
-// (TEST_ISSUER_KEYS_FILE), never committed, and shared by every script of
+// Keys are generated at run time into the file TEST_ISSUER_KEYS_FILE names
+// (outside the checkout), never committed, and shared by every script of
 // one run: the server caches the key set it fetched first.
 
 import { createHmac, createPrivateKey, generateKeyPairSync, randomUUID, sign } from 'node:crypto';

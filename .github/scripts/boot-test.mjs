@@ -307,7 +307,13 @@ const closedSurfaceChecks = async () => {
   ];
   for (const [method, path] of closedRoutes) {
     const result = await request(path, { method, body: method === 'POST' ? {} : undefined });
-    check(`closed (404): ${method} ${path}`, result.status === 404, result);
+    // The guard's own message, so that a route that does not exist at all
+    // (a typo here) cannot pass as closed.
+    check(
+      `closed (404): ${method} ${path}`,
+      result.status === 404 && JSON.stringify(result.json).includes('Not available in this distribution'),
+      result,
+    );
   }
 
   const cookieOnly = await request('/rest/companies', { method: 'GET', headers: { Cookie: 'twenty-session=anything' } });

@@ -11,23 +11,27 @@ import { RouteTriggerController } from 'src/engine/metadata-modules/route-trigge
 
 type EndpointClass = abstract new (...args: never[]) => unknown;
 
-// The only classes whose tokenless (PublicEndpointGuard) handlers are
-// served. Every other public handler is refused, including any that a
-// future upstream release adds, until it is reviewed and listed here.
-export const PUBLIC_ENDPOINT_ALLOWLIST: ReadonlyArray<EndpointClass> = [
+// The only tokenless (PublicEndpointGuard) handlers served, by class and
+// method. Every other public handler is refused, including any that a
+// future upstream release adds, even to a class listed here, until it is
+// reviewed and listed.
+export const PUBLIC_ENDPOINT_ALLOWLIST: ReadonlyMap<
+  EndpointClass,
+  ReadonlyArray<string>
+> = new Map<EndpointClass, ReadonlyArray<string>>([
   // Liveness and readiness.
-  HealthController,
-  // Signed file URLs; the signature is the credential.
-  FileController,
+  [HealthController, ['check']],
+  // Installed apps' public assets; signed file URLs use their own guard.
+  [FileController, ['getApplicationRegistrationAsset', 'getPublicAssets']],
   // The API description; with a token it describes that workspace only.
-  OpenApiController,
+  [OpenApiController, ['generateOpenApiSchemaCore', 'generateOpenApiSchemaMetaData']],
   // HTTP routes of installed apps' logic functions, which decide per
   // route whether a token is required.
-  ServerRouteTriggerController,
-  RouteTriggerController,
+  [ServerRouteTriggerController, ['get', 'post']],
+  [RouteTriggerController, ['get', 'post', 'put', 'patch', 'delete']],
   // Tenant provisioning, behind its own service token.
-  AvoraProvisioningController,
-];
+  [AvoraProvisioningController, ['putTenant']],
+]);
 
 // Sign-in is the identity provider's. Of upstream's sign-in, sign-up,
 // password, login-token and token-renewal operations, only issuing a
@@ -64,5 +68,8 @@ export const isClosedEndpoint = ({
     return true;
   }
 
-  return isPublic && !PUBLIC_ENDPOINT_ALLOWLIST.includes(endpointClass);
+  return (
+    isPublic &&
+    !(PUBLIC_ENDPOINT_ALLOWLIST.get(endpointClass)?.includes(method) ?? false)
+  );
 };
