@@ -1,6 +1,8 @@
 import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 
+import { createHash } from 'crypto';
+
 import { isDefined } from 'twenty-shared/utils';
 import { WorkspaceActivationStatus } from 'twenty-shared/workspace';
 import { type DataSource, type QueryRunner, Repository } from 'typeorm';
@@ -30,8 +32,10 @@ export type ProvisionedTenant = {
   created: boolean;
 };
 
+// Subdomains are unused here (no web client) but unique and at most 30
+// characters upstream, so a tenant id does not fit; a digest of it does.
 const subdomainFor = (tenantId: string) =>
-  `t${tenantId.replace(/-/g, '').slice(0, 29)}`;
+  `t${createHash('sha256').update(tenantId).digest('hex').slice(0, 29)}`;
 
 @Injectable()
 export class AvoraProvisioningService {
