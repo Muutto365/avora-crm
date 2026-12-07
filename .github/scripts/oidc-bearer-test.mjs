@@ -26,6 +26,7 @@ import {
   strangerKey,
   TENANT_A,
   TENANT_B,
+  TENANT_STAFF,
 } from './test-issuer.mjs';
 
 const BASE_URL = process.env.BASE_URL ?? 'http://localhost:3000';
@@ -44,6 +45,8 @@ const check = (label, condition, detail) => {
 const call = async (path, { method = 'GET', body, token, headers = {} } = {}) => {
   const response = await fetch(`${BASE_URL}${path}`, {
     method,
+    // A wedged server fails the check instead of hanging the job.
+    signal: AbortSignal.timeout(60_000),
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -66,7 +69,7 @@ const gql = (path, query, token, variables = {}) => call(path, { method: 'POST',
 const currentUser = (token) => gql('/metadata', '{ currentUser { id currentWorkspace { id } workspaceMember { id userEmail } } }', token);
 
 const main = async (db) => {
-  const { workspaceId, workspaceIdB, apiToken } = JSON.parse(readFileSync(process.env.BOOT_STATE_FILE, 'utf8'));
+  const { workspaceId, workspaceIdB, workspaceIdStaff, apiToken } = JSON.parse(readFileSync(process.env.BOOT_STATE_FILE, 'utf8'));
   const {
     rows: [{ databaseSchema }],
   } = await db.query('SELECT "databaseSchema" FROM core.workspace WHERE id = $1 AND "tenantId" = $2', [
@@ -116,13 +119,15 @@ const main = async (db) => {
   );
   check(
     'the fixed binding maps staff tokens to its tenant',
-    viaStaff.json.data?.currentUser?.currentWorkspace?.id === workspaceId,
+    viaStaff.json.data?.currentUser?.currentWorkspace?.id === workspaceIdStaff,
     viaStaff.json,
   );
 
   // Concurrent first requests for one subject create one user and member.
   const racer = randomUUID();
-  const raced = await Promise.all(Array.from({ length: 6 }, () => rest(orgToken({ sub: racer }))));
+  // More requests than the server's database pool has connections (10), so
+  // that first-sight locking cannot starve the pool it works from.
+  const raced = await Promise.all(Array.from({ length: 30 }, () => rest(orgToken({ sub: racer }))));
   check('concurrent first requests are all served', raced.every((result) => result.status === 200), raced.map((r) => r.status));
   const racerUsers = await db.query(
     'SELECT "userId" FROM core."avoraIdentityBinding" WHERE issuer = $1 AND subject = $2',
@@ -198,6 +203,7 @@ const main = async (db) => {
     ['no organization claim', orgToken({ sub, organization: undefined })],
     ['two organizations', orgToken({ sub, organization: { [TENANT_A]: {}, [TENANT_B]: {} } })],
     ['an organization alias that is not a tenant id', orgToken({ sub, organization: { acme: {} } })],
+    ['an organization alias naming the staff tenant', orgToken({ sub, roles: ['crm-admin'], tenant: TENANT_STAFF })],
   ];
   for (const [label, token] of unauthenticated) {
     const result = await rest(token);

@@ -1,4 +1,5 @@
 import { AvoraProvisioningController } from 'src/engine/avora/provisioning/avora-provisioning.controller';
+import { ApplicationOAuthResolver } from 'src/engine/core-modules/application/application-oauth/application-oauth.resolver';
 import { AuthResolver } from 'src/engine/core-modules/auth/auth.resolver';
 import { FileController } from 'src/engine/core-modules/file/controllers/file.controller';
 import { HealthController } from 'src/engine/core-modules/health/controllers/health.controller';
@@ -7,6 +8,7 @@ import { OpenApiController } from 'src/engine/core-modules/open-api/open-api.con
 import { ServerRouteTriggerController } from 'src/engine/core-modules/server-route-trigger/server-route-trigger.controller';
 import { TwoFactorAuthenticationResolver } from 'src/engine/core-modules/two-factor-authentication/two-factor-authentication.resolver';
 import { WorkspaceResolver } from 'src/engine/core-modules/workspace/workspace.resolver';
+import { FrontComponentResolver } from 'src/engine/metadata-modules/front-component/front-component.resolver';
 import { RouteTriggerController } from 'src/engine/metadata-modules/route-trigger/route-trigger.controller';
 
 type EndpointClass = abstract new (...args: never[]) => unknown;
@@ -45,6 +47,12 @@ const CLOSED_OPERATIONS = new Map<EndpointClass, (method: string) => boolean>([
   [TwoFactorAuthenticationResolver, () => true],
   // No one acts as another person.
   [ImpersonationResolver, () => true],
+  // These mint application tokens that carry the caller's identity, with a
+  // refresh token that renews itself: access that would outlive the
+  // person's access at the identity provider. Installed apps' logic
+  // functions still get their short-lived tokens from the server itself.
+  [ApplicationOAuthResolver, () => true],
+  [FrontComponentResolver, (method) => method === 'frontComponent'],
   // Workspaces are created, activated and deleted by provisioning only.
   [
     WorkspaceResolver,

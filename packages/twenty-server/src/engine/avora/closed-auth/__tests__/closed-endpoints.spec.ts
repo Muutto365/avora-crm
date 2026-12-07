@@ -7,6 +7,7 @@ import {
   isClosedEndpoint,
   PUBLIC_ENDPOINT_ALLOWLIST,
 } from 'src/engine/avora/closed-auth/closed-endpoints';
+import { ApplicationOAuthResolver } from 'src/engine/core-modules/application/application-oauth/application-oauth.resolver';
 import { AuthResolver } from 'src/engine/core-modules/auth/auth.resolver';
 import { GoogleAuthController } from 'src/engine/core-modules/auth/controllers/google-auth.controller';
 import { FileController } from 'src/engine/core-modules/file/controllers/file.controller';
@@ -15,6 +16,7 @@ import { ImpersonationResolver } from 'src/engine/core-modules/impersonation/imp
 import { TwoFactorAuthenticationResolver } from 'src/engine/core-modules/two-factor-authentication/two-factor-authentication.resolver';
 import { WorkspaceResolver } from 'src/engine/core-modules/workspace/workspace.resolver';
 import { PublicEndpointGuard } from 'src/engine/guards/public-endpoint.guard';
+import { FrontComponentResolver } from 'src/engine/metadata-modules/front-component/front-component.resolver';
 
 const carriesPublicGuard = (target: object): boolean => {
   const guards: unknown = Reflect.getMetadata(GUARDS_METADATA, target);
@@ -163,6 +165,10 @@ describe('public endpoints', () => {
     [WorkspaceResolver, 'activateWorkspace', true],
     [WorkspaceResolver, 'deleteCurrentWorkspace', true],
     [WorkspaceResolver, 'updateWorkspace', false],
+    [ApplicationOAuthResolver, 'generateApplicationToken', true],
+    [ApplicationOAuthResolver, 'renewApplicationToken', true],
+    [FrontComponentResolver, 'frontComponent', true],
+    [FrontComponentResolver, 'frontComponents', false],
   ])('an authenticated %p.%s is closed: %s', (endpointClass, method, closed) => {
     expect(
       isClosedEndpoint({ endpointClass, method, isPublic: false }),

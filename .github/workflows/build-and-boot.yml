@@ -57,7 +57,7 @@ jobs:
       STORAGE_TYPE: local
       # The OIDC bearer path, bound to the loopback test issuer in
       # test-issuer.mjs (the checks refuse to run if this value differs).
-      AVORA_TENANT_BINDINGS: '[{"issuer":"http://127.0.0.1:8099/fixed","jwks_url":"http://127.0.0.1:8099/fixed/keys","mode":"fixed","tenant_id":"a1b2c3d4-0000-4000-8000-00000000000a"},{"issuer":"http://127.0.0.1:8099/organizations","jwks_url":"http://127.0.0.1:8099/organizations/keys","mode":"organization"}]'
+      AVORA_TENANT_BINDINGS: '[{"issuer":"http://127.0.0.1:8099/fixed","jwks_url":"http://127.0.0.1:8099/fixed/keys","mode":"fixed","tenant_id":"a1b2c3d4-0000-4000-8000-00000000000f"},{"issuer":"http://127.0.0.1:8099/organizations","jwks_url":"http://127.0.0.1:8099/organizations/keys","mode":"organization"}]'
       AVORA_OIDC_CLIENTS: staff-client,tenant-client
       # Written by the "Provisioning token" step; signing keys are generated
       # by the first check script that runs. Neither is committed.

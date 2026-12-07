@@ -6,7 +6,7 @@
 // (outside the checkout), never committed, and shared by every script of
 // one run: the server caches the key set it fetched first.
 
-import { createHmac, createPrivateKey, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 
@@ -16,10 +16,12 @@ export const FIXED_ISSUER = `${ISSUER_BASE}/fixed`;
 export const ORG_ISSUER = `${ISSUER_BASE}/organizations`;
 export const TENANT_A = 'a1b2c3d4-0000-4000-8000-00000000000a';
 export const TENANT_B = 'a1b2c3d4-0000-4000-8000-00000000000b';
+// The fixed (staff) binding's own tenant.
+export const TENANT_STAFF = 'a1b2c3d4-0000-4000-8000-00000000000f';
 
 // The server's AVORA_TENANT_BINDINGS must be exactly this.
 export const BINDINGS = [
-  { issuer: FIXED_ISSUER, jwks_url: `${FIXED_ISSUER}/keys`, mode: 'fixed', tenant_id: TENANT_A },
+  { issuer: FIXED_ISSUER, jwks_url: `${FIXED_ISSUER}/keys`, mode: 'fixed', tenant_id: TENANT_STAFF },
   { issuer: ORG_ISSUER, jwks_url: `${ORG_ISSUER}/keys`, mode: 'organization' },
 ];
 
@@ -58,7 +60,11 @@ export const mint = (claims, { key = orgKey, alg = 'RS256', kid = key.kid } = {}
   const signingInput = `${encode(header)}.${encode(claims)}`;
   let signature = '';
   if (alg === 'RS256') signature = sign('sha256', Buffer.from(signingInput), key.privateKey).toString('base64url');
-  if (alg === 'HS256') signature = createHmac('sha256', 'shared-secret').update(signingInput).digest('base64url');
+  // HS256 keyed with the published public key: the algorithm-confusion attack.
+  if (alg === 'HS256') {
+    const publicPem = createPublicKey(key.privateKey).export({ type: 'spki', format: 'pem' });
+    signature = createHmac('sha256', publicPem).update(signingInput).digest('base64url');
+  }
   return `${signingInput}.${signature}`;
 };
 

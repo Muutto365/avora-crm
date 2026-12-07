@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 
-import { assertServerBinding, orgToken, startKeyServer, TENANT_A, TENANT_B } from './test-issuer.mjs';
+import { assertServerBinding, orgToken, startKeyServer, TENANT_A, TENANT_B, TENANT_STAFF } from './test-issuer.mjs';
 
 const BASE_URL = process.env.BASE_URL ?? 'http://localhost:3000';
 const PROVISIONING_TOKEN = readFileSync(process.env.AVORA_PROVISIONING_TOKEN_FILE, 'utf8').trim();
@@ -100,11 +100,37 @@ const main = async () => {
     createdB.status === 201 && Boolean(workspaceIdB) && workspaceIdB !== workspaceId,
     createdB,
   );
-  if (!workspaceId || !workspaceIdB) return;
+  // Concurrent calls for one new tenant: more than the server's database
+  // pool has connections. Exactly one creates; the others either find it or
+  // are told to retry (409); none waits on a held connection.
+  const racedTenant = 'a1b2c3d4-0000-4000-8000-00000000000d';
+  const raced = await Promise.all(
+    Array.from({ length: 12 }, (_, index) => provision(racedTenant, { key: `op-${RUN_ID}:race-${index}` })),
+  );
+  const racedStatuses = raced.map((result) => result.status);
+  const racedIds = new Set(raced.filter((result) => result.status < 300).map((result) => result.json?.workspace_id));
+  check(
+    'concurrent provisioning of one tenant creates it once, without errors',
+    racedStatuses.filter((status) => status === 201).length === 1 &&
+      racedStatuses.every((status) => [200, 201, 409].includes(status)) &&
+      racedIds.size === 1,
+    racedStatuses,
+  );
+  const settled = await provision(racedTenant, { key: `op-${RUN_ID}:race-after` });
+  check(
+    'after the race the tenant has that one workspace',
+    settled.status === 200 && racedIds.has(settled.json?.workspace_id),
+    settled,
+  );
+
+  const createdStaff = await provision(TENANT_STAFF, { key: `op-${RUN_ID}:step-3` });
+  const workspaceIdStaff = createdStaff.json?.workspace_id;
+  check('the staff tenant gets its own workspace', createdStaff.status === 201 && Boolean(workspaceIdStaff), createdStaff);
+  if (!workspaceId || !workspaceIdB || !workspaceIdStaff) return;
 
   const keyServer = await startKeyServer();
   try {
-    await signedInChecks({ workspaceId, workspaceIdB });
+    await signedInChecks({ workspaceId, workspaceIdB, workspaceIdStaff });
   } finally {
     keyServer.close();
   }
@@ -112,7 +138,7 @@ const main = async () => {
   await closedSurfaceChecks();
 };
 
-const signedInChecks = async ({ workspaceId, workspaceIdB }) => {
+const signedInChecks = async ({ workspaceId, workspaceIdB, workspaceIdStaff }) => {
   const admin = orgToken({ sub: randomUUID(), roles: ['crm-admin'] });
 
   const me = await gql('/metadata', '{ currentUser { currentWorkspace { id } } }', {}, { token: admin });
@@ -148,7 +174,7 @@ const signedInChecks = async ({ workspaceId, workspaceIdB }) => {
   if (!apiToken) return;
 
   if (process.env.BOOT_STATE_FILE) {
-    writeFileSync(process.env.BOOT_STATE_FILE, JSON.stringify({ apiToken, workspaceId, workspaceIdB, adminRoleId }));
+    writeFileSync(process.env.BOOT_STATE_FILE, JSON.stringify({ apiToken, workspaceId, workspaceIdB, workspaceIdStaff, adminRoleId }));
   }
 
   const companyName = `Boot Test ${RUN_ID}`;
@@ -231,6 +257,21 @@ const signedInChecks = async ({ workspaceId, workspaceIdB }) => {
       'activating a workspace',
       'mutation ($input: ActivateWorkspaceInput!) { activateWorkspace(data: $input) { id } }',
       { input: { displayName: 'x' } },
+    ],
+    [
+      'minting an application token for oneself',
+      'mutation ($applicationId: UUID!) { generateApplicationToken(applicationId: $applicationId) { applicationAccessToken { token } } }',
+      { applicationId: randomUUID() },
+    ],
+    [
+      'renewing an application token',
+      'mutation ($token: String!) { renewApplicationToken(applicationRefreshToken: $token) { applicationAccessToken { token } } }',
+      { token: 'x' },
+    ],
+    [
+      'a front component with an application token',
+      'query ($id: UUID!) { frontComponent(id: $id) { id } }',
+      { id: randomUUID() },
     ],
     [
       'impersonation',

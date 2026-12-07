@@ -71,20 +71,33 @@ export class AvoraProvisioningService {
 
     await queryRunner.connect();
 
+    // A transaction-scoped try-lock: a concurrent call for the same tenant
+    // is answered at once (409, retry later) instead of waiting on a pooled
+    // connection while the holder's activation draws on the same pool. The
+    // lock ends with the transaction whatever happens to the connection.
     try {
-      // Session-level lock: activation runs on other connections and takes
-      // a while, so it cannot sit inside one transaction.
-      await queryRunner.query('SELECT pg_advisory_lock(hashtext($1))', [
-        `avora-provisioning:${tenantId}`,
-      ]);
+      await queryRunner.startTransaction();
 
-      return await this.ensureTenantLocked({ tenantId, displayName });
+      const [row] = (await queryRunner.query(
+        'SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked',
+        [`avora-provisioning:${tenantId}`],
+      )) as Array<{ locked: boolean }>;
+
+      if (row?.locked !== true) {
+        throw new ConflictException(
+          'This tenant is being provisioned by another request; retry later',
+        );
+      }
+
+      const result = await this.ensureTenantLocked({ tenantId, displayName });
+
+      await queryRunner.commitTransaction();
+
+      return result;
     } finally {
-      await queryRunner
-        .query('SELECT pg_advisory_unlock(hashtext($1))', [
-          `avora-provisioning:${tenantId}`,
-        ])
-        .catch(() => undefined);
+      if (queryRunner.isTransactionActive) {
+        await queryRunner.rollbackTransaction().catch(() => undefined);
+      }
       await queryRunner.release();
     }
   }

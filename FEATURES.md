@@ -17,7 +17,7 @@ marked *to decide* are not settled yet.
 | Custom objects and fields, views, filters, sorting | |
 | Import and export | |
 | REST and GraphQL APIs, API keys, webhooks | The integration surface for other services |
-| Apps and logic functions | Installed apps and their logic functions keep working |
+| Apps and logic functions | Installed apps and their logic functions keep working. **Their HTTP routes stay public as upstream ships them**: an app's route that does not require a token is served without one, so an admin who installs or publishes such an app exposes that route to anyone. *To decide*: keep this, or require a token on every app route |
 | Roles, object and field permissions | Row-level permissions are not included (see Removed) |
 
 ## Disabled
@@ -32,6 +32,7 @@ marked *to decide* are not settled yet.
 | Impersonation | All operations refused | None in the application |
 | The upstream OAuth server, client registration and discovery documents | Token, registration, discovery and well-known routes refused | The central identity provider |
 | Creating, activating and deleting workspaces by people; the public workspace query | Operations refused | Workspaces are created only through the internal provisioning endpoint (`PUT /internal/avora/v1/tenants/{tenant_id}`), one per tenant |
+| Minting application tokens on a person's behalf (`generateApplicationToken`, `renewApplicationToken`) and the front-component query that hands one out | Operations refused: these tokens carry the person's identity and renew themselves, so they would outlive the person's access at the identity provider. This also closes app development against this server with the SDK's dev mode. Logic functions still receive short-lived tokens from the server | Apps developed against a development instance |
 | The client configuration endpoint, mail-provider webhooks, unsubscribe links, app-registration claims and the marketplace's public catalogue | Routes refused | Not needed without the web client and mail sync |
 | Getting-started and marketplace catalogue | The marketplace's public catalogue is refused (see above); *to do*: the signed-in catalogue and getting-started are not yet closed | |
 | Mail and calendar sync with Google and Microsoft | Not offered: configuration (all four mail and calendar providers off by default); *to do*: entry points not yet closed | The central mail service. The CRM links to mail threads by reference and shows them from that service; it keeps no copy of mail |
