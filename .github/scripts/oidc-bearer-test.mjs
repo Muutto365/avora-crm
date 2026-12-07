@@ -23,10 +23,12 @@ const FIXED_ISSUER = `${ISSUER_BASE}/fixed`;
 const ORG_ISSUER = `${ISSUER_BASE}/organizations`;
 const TENANT_A = 'a1b2c3d4-0000-4000-8000-00000000000a';
 const TENANT_B = 'a1b2c3d4-0000-4000-8000-00000000000b';
+// The fixed (staff) binding's tenant; no workspace serves it in this run.
+const TENANT_STAFF = 'a1b2c3d4-0000-4000-8000-00000000000f';
 
 // The workflow's server environment must bind exactly these.
 const BINDINGS = [
-  { issuer: FIXED_ISSUER, jwks_url: `${FIXED_ISSUER}/keys`, mode: 'fixed', tenant_id: TENANT_A },
+  { issuer: FIXED_ISSUER, jwks_url: `${FIXED_ISSUER}/keys`, mode: 'fixed', tenant_id: TENANT_STAFF },
   { issuer: ORG_ISSUER, jwks_url: `${ORG_ISSUER}/keys`, mode: 'organization' },
 ];
 
@@ -86,6 +88,8 @@ const staffToken = (options) => mint(personClaims({ issuer: FIXED_ISSUER, ...opt
 const call = async (path, { method = 'GET', body, token, headers = {} } = {}) => {
   const response = await fetch(`${BASE_URL}${path}`, {
     method,
+    // A wedged server fails the check instead of hanging the job.
+    signal: AbortSignal.timeout(60_000),
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -159,22 +163,25 @@ const main = async (db) => {
   const sharedEmail = `shared-${randomUUID()}@example.test`;
   const first = await currentUser(orgToken({ sub: randomUUID(), email: sharedEmail }));
   const second = await currentUser(orgToken({ sub: randomUUID(), email: sharedEmail }));
-  const viaStaff = await currentUser(staffToken({ sub: randomUUID(), email: sharedEmail }));
-  const ids = [first, second, viaStaff].map((result) => result.json.data?.currentUser?.id);
+  const third = await currentUser(orgToken({ sub: randomUUID(), email: sharedEmail }));
+  const ids = [first, second, third].map((result) => result.json.data?.currentUser?.id);
   check(
-    'one email under three subjects or issuers is three users, never linked by email',
+    'one email under three subjects is three users, never linked by email',
     ids.every(Boolean) && new Set(ids).size === 3,
     ids,
   );
+  const viaStaff = await rest(staffToken({ sub: randomUUID(), email: sharedEmail }));
   check(
-    'the fixed binding maps staff tokens to its tenant',
-    viaStaff.json.data?.currentUser?.currentWorkspace?.id === workspaceId,
-    viaStaff.json,
+    'the fixed binding maps staff tokens to its own tenant (not provisioned here: 403)',
+    viaStaff.status === 403,
+    viaStaff,
   );
 
   // Concurrent first requests for one subject create one user and member.
+  // More requests than the server's database pool has connections (10), so
+  // that first-sight locking cannot starve the pool it works from.
   const racer = randomUUID();
-  const raced = await Promise.all(Array.from({ length: 6 }, () => rest(orgToken({ sub: racer }))));
+  const raced = await Promise.all(Array.from({ length: 30 }, () => rest(orgToken({ sub: racer }))));
   check('concurrent first requests are all served', raced.every((result) => result.status === 200), raced.map((r) => r.status));
   const racerUsers = await db.query(
     'SELECT "userId" FROM core."avoraIdentityBinding" WHERE issuer = $1 AND subject = $2',
@@ -250,6 +257,10 @@ const main = async (db) => {
     ['no organization claim', orgToken({ sub, organization: undefined })],
     ['two organizations', orgToken({ sub, organization: { [TENANT_A]: {}, [TENANT_B]: {} } })],
     ['an organization alias that is not a tenant id', orgToken({ sub, organization: { acme: {} } })],
+    [
+      'an organization alias naming the staff tenant',
+      orgToken({ sub, roles: ['crm-admin'], tenant: TENANT_STAFF }),
+    ],
   ];
   for (const [label, token] of unauthenticated) {
     const result = await rest(token);

@@ -1,4 +1,9 @@
-import { generateKeyPairSync, type KeyObject } from 'crypto';
+import {
+  createHmac,
+  createPublicKey,
+  generateKeyPairSync,
+  type KeyObject,
+} from 'crypto';
 
 import * as jwt from 'jsonwebtoken';
 
@@ -109,6 +114,17 @@ const sign = (
 const base64Url = (value: object) =>
   Buffer.from(JSON.stringify(value)).toString('base64url');
 
+// The algorithm-confusion attack: an HMAC signature whose secret is the
+// issuer's published public key.
+const signHmacWithPublicKey = (claims: Record<string, unknown>) => {
+  const publicPem = createPublicKey(fixedKey.privateKey)
+    .export({ type: 'spki', format: 'pem' })
+    .toString();
+  const signingInput = `${base64Url({ alg: 'HS256', typ: 'JWT', kid: 'fixed-1' })}.${base64Url(claims)}`;
+
+  return `${signingInput}.${createHmac('sha256', publicPem).update(signingInput).digest('base64url')}`;
+};
+
 describe('OidcTokenVerifier', () => {
   it('accepts a valid token of a fixed binding and maps the client role', async () => {
     const result = await makeVerifier().verify(sign(baseClaims()));
@@ -191,8 +207,8 @@ describe('OidcTokenVerifier', () => {
       () => `${base64Url({ alg: 'none', kid: 'fixed-1' })}.${base64Url(baseClaims())}.`,
     ],
     [
-      'an HS256 token',
-      () => jwt.sign(baseClaims(), 'shared-secret', { algorithm: 'HS256', keyid: 'fixed-1' }),
+      'an HS256 token keyed with the issuer\'s public key',
+      () => signHmacWithPublicKey(baseClaims()),
     ],
     [
       'a token without key id',
@@ -213,6 +229,20 @@ describe('OidcTokenVerifier', () => {
     [
       'an organization alias that is not a tenant id',
       () => sign(orgClaims({ organization: { 'some-company': {} } }), orgKey),
+    ],
+    [
+      'an organization alias naming a tenant bound to a fixed issuer',
+      () =>
+        sign(
+          orgClaims({
+            organization: {
+              [FIXED_TENANT]: {
+                resource_access: { 'avora-crm': { roles: ['crm-admin'] } },
+              },
+            },
+          }),
+          orgKey,
+        ),
     ],
     ['garbage', () => 'not.a.token'],
   ];

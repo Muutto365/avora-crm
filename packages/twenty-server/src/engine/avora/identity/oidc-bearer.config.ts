@@ -54,17 +54,34 @@ const parseIssuer = (index: number, value: unknown): string => {
   return value as string;
 };
 
-const parseJwksUrl = (index: number, value: unknown): string => {
+// Whoever answers the key-set URL decides which signatures are valid, so
+// plain http is allowed only on loopback, or when the operator opts in for
+// a network they trust (AVORA_OIDC_ALLOW_HTTP_JWKS=true).
+const parseJwksUrl = (
+  index: number,
+  value: unknown,
+  allowHttp: boolean,
+): string => {
   const url = parseUrl(`binding ${index}: jwks_url`, value);
+  const isLoopback = LOOPBACK_HOSTS.has(url.hostname);
 
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    fail(`binding ${index}: jwks_url must be http or https`);
+  if (
+    url.protocol !== 'https:' &&
+    !(url.protocol === 'http:' && (isLoopback || allowHttp))
+  ) {
+    fail(
+      `binding ${index}: jwks_url must use https (http only on loopback or with AVORA_OIDC_ALLOW_HTTP_JWKS=true)`,
+    );
   }
 
   return url.toString();
 };
 
-const parseBinding = (index: number, raw: unknown): OidcTenantBinding => {
+const parseBinding = (
+  index: number,
+  raw: unknown,
+  allowHttpJwks: boolean,
+): OidcTenantBinding => {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return fail(`binding ${index} is not an object`);
   }
@@ -78,7 +95,7 @@ const parseBinding = (index: number, raw: unknown): OidcTenantBinding => {
   }
 
   const issuer = parseIssuer(index, entry.issuer);
-  const jwksUrl = parseJwksUrl(index, entry.jwks_url);
+  const jwksUrl = parseJwksUrl(index, entry.jwks_url, allowHttpJwks);
 
   if (entry.mode === 'fixed') {
     if (!isUuid(entry.tenant_id)) {
@@ -108,6 +125,15 @@ export const parseOidcBearerConfig = (
   const rawBindings = env.AVORA_TENANT_BINDINGS?.trim();
   const rawClients = env.AVORA_OIDC_CLIENTS?.trim();
   const rawAudience = env.AVORA_OIDC_AUDIENCE?.trim();
+  const rawAllowHttpJwks = env.AVORA_OIDC_ALLOW_HTTP_JWKS?.trim();
+
+  if (
+    isNonEmptyString(rawAllowHttpJwks) &&
+    rawAllowHttpJwks !== 'true' &&
+    rawAllowHttpJwks !== 'false'
+  ) {
+    fail('AVORA_OIDC_ALLOW_HTTP_JWKS must be "true" or "false"');
+  }
 
   if (!isNonEmptyString(rawBindings)) {
     if (isNonEmptyString(rawClients) || isNonEmptyString(rawAudience)) {
@@ -135,7 +161,9 @@ export const parseOidcBearerConfig = (
     return fail('AVORA_TENANT_BINDINGS must be a non-empty JSON array');
   }
 
-  const bindings = parsed.map((raw, index) => parseBinding(index, raw));
+  const bindings = parsed.map((raw, index) =>
+    parseBinding(index, raw, rawAllowHttpJwks === 'true'),
+  );
   const issuers = new Set<string>();
 
   for (const binding of bindings) {

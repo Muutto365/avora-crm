@@ -56,6 +56,7 @@ const shortString = (value: unknown, maximumLength: number): string =>
 
 export class OidcTokenVerifier {
   private readonly bindingsByIssuer: Map<string, OidcTenantBinding>;
+  private readonly fixedTenantIds: Set<string>;
   private readonly keyStores = new Map<string, JwksKeyStore>();
 
   constructor(
@@ -65,6 +66,11 @@ export class OidcTokenVerifier {
   ) {
     this.bindingsByIssuer = new Map(
       config.bindings.map((binding) => [binding.issuer, binding]),
+    );
+    this.fixedTenantIds = new Set(
+      config.bindings.flatMap((binding) =>
+        binding.mode === 'fixed' ? [binding.tenantId] : [],
+      ),
     );
   }
 
@@ -157,6 +163,15 @@ export class OidcTokenVerifier {
 
     if (!tenantAndRole.ok) {
       return { ok: false, reason: tenantAndRole.reason };
+    }
+
+    // A tenant bound to a fixed issuer is served by that issuer only: an
+    // organization alias naming it must not reach it through another one.
+    if (
+      binding.mode === 'organization' &&
+      this.fixedTenantIds.has(tenantAndRole.tenantId)
+    ) {
+      return { ok: false, reason: 'tenant is bound to another issuer' };
     }
 
     const email = shortString(claims.email, 254);
