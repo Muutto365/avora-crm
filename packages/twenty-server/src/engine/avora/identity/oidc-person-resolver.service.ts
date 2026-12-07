@@ -224,6 +224,30 @@ export class OidcPersonResolverService {
     };
   }
 
+  // A member's email is unique within a workspace, and two accounts may
+  // present the same address; the later one shows its bound address.
+  private async memberEmail(
+    workspaceId: string,
+    presentedEmail: string | undefined,
+    boundEmail: string,
+  ): Promise<string> {
+    if (!isDefined(presentedEmail)) {
+      return boundEmail;
+    }
+
+    const { flatWorkspaceMemberMaps } =
+      await this.workspaceCacheService.getOrRecompute(workspaceId, [
+        'flatWorkspaceMemberMaps',
+      ]);
+
+    const wanted = presentedEmail.toLowerCase();
+    const isTaken = Object.values(flatWorkspaceMemberMaps.byId).some(
+      (member) => member?.userEmail?.toLowerCase() === wanted,
+    );
+
+    return isTaken ? boundEmail : presentedEmail;
+  }
+
   // The identity provider is the source of roles: the mapped role is checked
   // on every request and written only when it differs, so a role removed
   // there is removed here on the next request.
@@ -262,7 +286,7 @@ export class OidcPersonResolverService {
           id: user.id,
           firstName: user.firstName,
           lastName: user.lastName,
-          email: person.email ?? user.email,
+          email: await this.memberEmail(workspaceId, person.email, user.email),
           locale: user.locale,
         });
       }

@@ -194,13 +194,13 @@ const main = async (db) => {
   // Roles come from the token on every request.
   const adminToken = () => orgToken({ sub: admin, roles: ['crm-admin'] });
   const roles = await gql('/metadata', '{ getRoles { id label } }', adminToken());
-  const memberRoleId = roles.json.data?.getRoles?.find((role) => role.label === 'Member')?.id;
+  const adminRoleId = roles.json.data?.getRoles?.find((role) => role.label === 'Admin')?.id;
   const createKey = (token) =>
     gql(
       '/metadata',
       'mutation ($input: CreateApiKeyInput!) { createApiKey(input: $input) { id } }',
       token,
-      { input: { name: `oidc ${randomUUID()}`, expiresAt: '2099-01-01T00:00:00Z', roleId: memberRoleId } },
+      { input: { name: `oidc ${randomUUID()}`, expiresAt: '2099-01-01T00:00:00Z', roleId: adminRoleId } },
     );
   const asAdmin = await createKey(adminToken());
   check('crm-admin may use an admin-only API', Boolean(asAdmin.json.data?.createApiKey?.id), asAdmin.json);
