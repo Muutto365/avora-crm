@@ -41,3 +41,45 @@ Directories:
   file named in `AVORA_PROVISIONING_TOKEN_FILE` (a secret mounted as a
   file), compared in constant time. Without that file the endpoint refuses
   everything.
+
+  `POST /internal/avora/v1/tenants/{tenant_id}/suspend` and `/resume` sit
+  behind the same token, tenant id and `Idempotency-Key` checks, take an
+  empty body (any key is 400 `invalid_input`) and answer 200
+  `{tenant_id, workspace_id, status}`; an unknown tenant is 404
+  `not_found`. A 409 carries a code in `message`, as the other errors do:
+  `busy` (another call for the same tenant holds it; retry), `deleted`
+  (the workspace was deleted) or `not_provisioned` (its provisioning has
+  not finished, so there is nothing to suspend or resume). They set upstream's own workspace state, `activationStatus`
+  `SUSPENDED` and back to `ACTIVE`, through upstream's suspend and
+  reactivate operations; no column is added. Suspending a suspended
+  workspace, or resuming an active one, answers its current state. A
+  workspace whose provisioning has not finished (`not_provisioned`), or that
+  was deleted (`deleted`), is neither suspended nor resumed; a concurrent
+  call for the same tenant is `busy`. `PUT` answers the same `busy` and
+  `deleted`. `PUT` on a suspended workspace applies the display
+  name only and leaves it suspended: only resume lifts a suspension.
+
+  A suspended workspace refuses everyone. A person is refused at sign-in
+  (`identity/`, 403 "Tenant is suspended") before anything is written; every
+  other token (API keys, application tokens) is refused where every request
+  is authenticated, `AccessTokenService.validateTokenByRequest`
+  (`identity/suspended-workspace.util.ts`), also 403. Upstream lets these
+  through so that people can reach billing; here there is none. Public
+  routes of installed apps already refuse a suspended workspace upstream.
+
+  Suspension never deletes data. Upstream deletes in the background: one
+  scheduled job soft-deletes a suspended workspace after
+  `WORKSPACE_INACTIVE_DAYS_BEFORE_SOFT_DELETION` days and destroys it after
+  `WORKSPACE_INACTIVE_DAYS_BEFORE_DELETION`, and another deletes workspaces
+  still being created after seven days (which would catch a workspace whose
+  activation was interrupted and not yet repeated, and leave its tenant
+  unprovisionable). Neither runs here, whatever those variables say:
+  `cron:register:all` does not register them and removes any schedule an
+  earlier registration left, the worker provides no processor for them, and
+  their manual commands are not wired (`removed-features/retired-cron-jobs.ts`,
+  pinned by its test). People cannot delete or activate a workspace
+  (`closed-auth/`). So no scheduled or people-facing operation deletes a
+  workspace; deletion belongs to the approved offboarding call (`DELETE`,
+  not built yet). What remains is operator-only: `workspace:destroy` run in
+  the server's container, and upstream's removal of a workspace together
+  with its last remaining member.

@@ -64,6 +64,13 @@ const provision = (tenantId, { token = PROVISIONING_TOKEN, key = `op-${RUN_ID}:s
     body,
   });
 
+const lifecycle = (tenantId, action, { token = PROVISIONING_TOKEN, key = `op-${RUN_ID}:${action}`, body } = {}) =>
+  request(`/internal/avora/v1/tenants/${tenantId}/${action}`, {
+    token,
+    headers: key === null ? {} : { 'Idempotency-Key': key },
+    body,
+  });
+
 const main = async () => {
   const health = await request('/healthz', { method: 'GET' });
   check('health endpoint answers ok', health.status === 200 && health.json?.status === 'ok', health);
@@ -113,6 +120,7 @@ const main = async () => {
     'concurrent provisioning of one tenant creates it once, without errors',
     racedStatuses.filter((status) => status === 201).length === 1 &&
       racedStatuses.every((status) => [200, 201, 409].includes(status)) &&
+      raced.every((result) => result.status !== 409 || result.json?.message === 'busy') &&
       racedIds.size === 1,
     racedStatuses,
   );
@@ -131,6 +139,7 @@ const main = async () => {
   const keyServer = await startKeyServer();
   try {
     await signedInChecks({ workspaceId, workspaceIdB, workspaceIdStaff });
+    await suspensionChecks({ tenantId: racedTenant, workspaceId: settled.json?.workspace_id });
   } finally {
     keyServer.close();
   }
@@ -290,6 +299,136 @@ const signedInChecks = async ({ workspaceId, workspaceIdB, workspaceIdStaff }) =
   check(
     'a crm-admin of tenant B resolves to tenant B\'s workspace only',
     (await userCount(orgToken({ sub: randomUUID(), roles: ['crm-admin'], tenant: TENANT_B }))) === workspaceIdB,
+  );
+};
+
+// Suspend and resume (ADR-0066 §3) on a tenant no later script uses.
+const suspensionChecks = async ({ tenantId, workspaceId }) => {
+  const unknownTenant = randomUUID();
+
+  for (const action of ['suspend', 'resume']) {
+    const noToken = await lifecycle(tenantId, action, { token: null });
+    check(`${action} without a token is refused (401)`, noToken.status === 401, noToken);
+    const wrongToken = await lifecycle(tenantId, action, { token: `${PROVISIONING_TOKEN}x` });
+    check(`${action} with a wrong token is refused (401)`, wrongToken.status === 401, wrongToken);
+    const noKey = await lifecycle(tenantId, action, { key: null });
+    check(`${action} without an Idempotency-Key is refused (400)`, noKey.status === 400, noKey);
+    const badTenant = await lifecycle('not-a-tenant', action);
+    check(`${action} with a tenant id that is not a UUID is refused (400)`, badTenant.status === 400, badTenant);
+    const withBody = await lifecycle(tenantId, action, { body: { reason: 'unpaid' } });
+    check(
+      `${action} with a body is refused (400 invalid_input)`,
+      withBody.status === 400 && withBody.json?.message === 'invalid_input',
+      withBody,
+    );
+    const unknown = await lifecycle(unknownTenant, action);
+    check(
+      `${action} of an unknown tenant is 404 not_found`,
+      unknown.status === 404 && unknown.json?.message === 'not_found',
+      unknown,
+    );
+  }
+
+  // A person and an API key of the tenant, while it is active.
+  const admin = orgToken({ sub: randomUUID(), roles: ['crm-admin'], tenant: tenantId });
+  const roles = await gql('/metadata', '{ getRoles { id label } }', {}, { token: admin });
+  const adminRoleId = roles.json?.data?.getRoles?.find((role) => role.label === 'Admin')?.id;
+  const apiKey = await gql(
+    '/metadata',
+    `mutation ($input: CreateApiKeyInput!) { createApiKey(input: $input) { id } }`,
+    { input: { name: 'suspension test', expiresAt: '2099-01-01T00:00:00Z', roleId: adminRoleId } },
+    { token: admin },
+  );
+  const keyToken = await gql(
+    '/metadata',
+    `mutation ($apiKeyId: UUID!, $expiresAt: String!) {
+      generateApiKeyToken(apiKeyId: $apiKeyId, expiresAt: $expiresAt) { token }
+    }`,
+    { apiKeyId: apiKey.json?.data?.createApiKey?.id, expiresAt: '2099-01-01T00:00:00Z' },
+    { token: admin },
+  );
+  const apiToken = keyToken.json?.data?.generateApiKeyToken?.token;
+  check('an API key for the suspension tenant', Boolean(apiToken), keyToken.json);
+
+  const companyName = `Suspension Test ${RUN_ID}`;
+  const before = await request('/rest/companies', { body: { name: companyName }, token: apiToken });
+  check('the active tenant\'s API key writes a record (201)', before.status === 201, before);
+
+  const listCompany = (token) =>
+    request(`/rest/companies?filter=name[eq]:${encodeURIComponent(`"${companyName}"`)}`, { method: 'GET', token });
+
+  try {
+    const suspended = await lifecycle(tenantId, 'suspend');
+    check(
+      'suspend answers 200 with the tenant, its workspace and SUSPENDED',
+      suspended.status === 200 &&
+        suspended.json?.tenant_id === tenantId &&
+        suspended.json?.workspace_id === workspaceId &&
+        suspended.json?.status === 'SUSPENDED',
+      suspended,
+    );
+    const suspendedAgain = await lifecycle(tenantId, 'suspend', { key: `op-${RUN_ID}:suspend-again` });
+    check(
+      'suspending a suspended tenant is idempotent (200, SUSPENDED)',
+      suspendedAgain.status === 200 && suspendedAgain.json?.status === 'SUSPENDED',
+      suspendedAgain,
+    );
+
+    const personRest = await listCompany(admin);
+    check('a suspended tenant refuses a person on REST (403)', personRest.status === 403, personRest);
+    const personGraphql = await gql('/metadata', '{ currentUser { currentWorkspace { id } } }', {}, { token: admin });
+    check(
+      'a suspended tenant refuses a person on GraphQL',
+      errorsOf(personGraphql).length > 0 && !personGraphql.json?.data?.currentUser,
+      personGraphql.json,
+    );
+    const newPerson = await listCompany(orgToken({ sub: randomUUID(), roles: ['crm-member'], tenant: tenantId }));
+    check('a suspended tenant refuses a person signing in for the first time (403)', newPerson.status === 403, newPerson);
+    const keyRest = await listCompany(apiToken);
+    check('a suspended tenant refuses its API key on REST (403)', keyRest.status === 403, keyRest);
+    const keyGraphql = await gql('/graphql', '{ companies(first: 1) { edges { node { id } } } }', {}, { token: apiToken });
+    check(
+      'a suspended tenant refuses its API key on GraphQL',
+      errorsOf(keyGraphql).length > 0 && !keyGraphql.json?.data?.companies,
+      keyGraphql.json,
+    );
+
+    const renamed = await provision(tenantId, { key: `op-${RUN_ID}:rename`, body: { display_name: 'Renamed while suspended' } });
+    check(
+      'provisioning a suspended tenant applies the name and leaves it SUSPENDED (200)',
+      renamed.status === 200 && renamed.json?.workspace_id === workspaceId && renamed.json?.status === 'SUSPENDED',
+      renamed,
+    );
+    const stillRefused = await listCompany(apiToken);
+    check('after provisioning the tenant is still refused (403)', stillRefused.status === 403, stillRefused);
+  } finally {
+    const resumed = await lifecycle(tenantId, 'resume');
+    check(
+      'resume answers 200 with ACTIVE',
+      resumed.status === 200 && resumed.json?.workspace_id === workspaceId && resumed.json?.status === 'ACTIVE',
+      resumed,
+    );
+  }
+
+  const resumedAgain = await lifecycle(tenantId, 'resume', { key: `op-${RUN_ID}:resume-again` });
+  check(
+    'resuming an active tenant is idempotent (200, ACTIVE)',
+    resumedAgain.status === 200 && resumedAgain.json?.status === 'ACTIVE',
+    resumedAgain,
+  );
+
+  // Nothing was deleted: the record written before suspension is there.
+  const after = await listCompany(apiToken);
+  check(
+    'after resume the API key works and the data is intact',
+    after.status === 200 && after.json?.data?.companies?.some((company) => company.name === companyName),
+    after,
+  );
+  const personAfter = await gql('/metadata', '{ currentUser { currentWorkspace { id } } }', {}, { token: admin });
+  check(
+    'after resume the person signs in again',
+    personAfter.json?.data?.currentUser?.currentWorkspace?.id === workspaceId,
+    personAfter.json,
   );
 };
 

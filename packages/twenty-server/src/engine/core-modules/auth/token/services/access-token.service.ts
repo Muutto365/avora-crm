@@ -10,6 +10,7 @@ import { isWorkspaceProvisioned } from 'twenty-shared/workspace';
 import { Repository } from 'typeorm';
 
 import { OidcBearerAuthService } from 'src/engine/avora/identity/oidc-bearer-auth.service';
+import { assertWorkspaceNotSuspended } from 'src/engine/avora/identity/suspended-workspace.util';
 import {
   AuthException,
   AuthExceptionCode,
@@ -216,7 +217,11 @@ export class AccessTokenService {
           request,
         );
 
-        return this.jwtStrategy.validate(payload);
+        const context = await this.jwtStrategy.validate(payload);
+
+        assertWorkspaceNotSuspended(context.workspace);
+
+        return context;
       }
 
       // Of upstream's own tokens only API keys and installed apps' tokens
@@ -239,7 +244,11 @@ export class AccessTokenService {
         );
       }
 
-      return this.validateToken(token);
+      const context = await this.validateToken(token);
+
+      assertWorkspaceNotSuspended(context.workspace);
+
+      return context;
     }
 
     // No session cookies: this distribution has no browser client of its

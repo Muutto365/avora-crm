@@ -10,10 +10,6 @@ import { UserModule } from 'src/engine/core-modules/user/user.module';
 import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
 import { WorkspaceModule } from 'src/engine/core-modules/workspace/workspace.module';
 import { provideWorkspaceScopedRepository } from 'src/engine/twenty-orm/workspace-scoped-repository/provide-workspace-scoped-repository';
-import { CleanOnboardingWorkspacesCommand } from 'src/engine/workspace-manager/workspace-cleaner/commands/clean-onboarding-workspaces.command';
-import { CleanOnboardingWorkspacesCronCommand } from 'src/engine/workspace-manager/workspace-cleaner/commands/clean-onboarding-workspaces.cron.command';
-import { CleanSuspendedWorkspacesCommand } from 'src/engine/workspace-manager/workspace-cleaner/commands/clean-suspended-workspaces.command';
-import { CleanSuspendedWorkspacesCronCommand } from 'src/engine/workspace-manager/workspace-cleaner/commands/clean-suspended-workspaces.cron.command';
 import { DestroyWorkspaceCommand } from 'src/engine/workspace-manager/workspace-cleaner/commands/destroy-workspace.command';
 import { CleanerWorkspaceService } from 'src/engine/workspace-manager/workspace-cleaner/services/cleaner.workspace-service';
 
@@ -30,18 +26,10 @@ import { CleanerWorkspaceService } from 'src/engine/workspace-manager/workspace-
     MetricsModule,
     WorkspaceDomainsModule,
   ],
-  providers: [
-    DestroyWorkspaceCommand,
-    CleanSuspendedWorkspacesCronCommand,
-    CleanSuspendedWorkspacesCommand,
-    CleanOnboardingWorkspacesCommand,
-    CleanOnboardingWorkspacesCronCommand,
-    CleanerWorkspaceService,
-  ],
-  exports: [
-    CleanerWorkspaceService,
-    CleanSuspendedWorkspacesCronCommand,
-    CleanOnboardingWorkspacesCronCommand,
-  ],
+  // This distribution: the suspended- and onboarding-workspace cleanup
+  // commands (scheduled and manual) are not wired; workspaces are deleted
+  // only by approved offboarding (see engine/avora/README.md).
+  providers: [DestroyWorkspaceCommand, CleanerWorkspaceService],
+  exports: [CleanerWorkspaceService],
 })
 export class WorkspaceCleanerModule {}

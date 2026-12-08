@@ -93,6 +93,10 @@ export class OidcPersonResolverService {
       where: { tenantId: person.tenantId },
     });
 
+    if (workspace?.activationStatus === WorkspaceActivationStatus.SUSPENDED) {
+      throw forbidden('Tenant is suspended');
+    }
+
     if (
       !isDefined(workspace) ||
       workspace.activationStatus !== WorkspaceActivationStatus.ACTIVE
