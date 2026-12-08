@@ -120,6 +120,7 @@ const main = async () => {
     'concurrent provisioning of one tenant creates it once, without errors',
     racedStatuses.filter((status) => status === 201).length === 1 &&
       racedStatuses.every((status) => [200, 201, 409].includes(status)) &&
+      raced.every((result) => result.status !== 409 || result.json?.message === 'busy') &&
       racedIds.size === 1,
     racedStatuses,
   );

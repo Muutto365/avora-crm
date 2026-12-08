@@ -193,7 +193,9 @@ export class CronRegisterAllCommand extends CommandRunner {
     try {
       const removed = await removeRetiredCronJobs(this.cronQueueService);
 
-      this.logger.log(`Removed retired cron jobs: ${removed.join(', ')}`);
+      this.logger.log(
+        `Cleared any schedule of the retired cron jobs: ${removed.join(', ')}`,
+      );
     } catch (error) {
       // Not fatal: the worker has no processor for them either.
       this.logger.error('Failed to remove retired cron jobs:', error);

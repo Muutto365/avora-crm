@@ -2,7 +2,10 @@ import { ConflictException, NotFoundException } from '@nestjs/common';
 
 import { WorkspaceActivationStatus } from 'twenty-shared/workspace';
 
-import { AvoraProvisioningService } from 'src/engine/avora/provisioning/avora-provisioning.service';
+import {
+  AvoraProvisioningService,
+  PROVISIONING_CONFLICT_CODE,
+} from 'src/engine/avora/provisioning/avora-provisioning.service';
 
 const TENANT_ID = 'a1b2c3d4-0000-4000-8000-00000000000a';
 const WORKSPACE_ID = 'b1b2c3d4-0000-4000-8000-00000000000a';
@@ -174,34 +177,92 @@ describe('AvoraProvisioningService suspension', () => {
 
         await expect(
           service.setSuspension({ tenantId: TENANT_ID, action }),
-        ).rejects.toBeInstanceOf(ConflictException);
+        ).rejects.toEqual(new ConflictException('not_provisioned'));
         expect(workspaceService.suspendWorkspace).not.toHaveBeenCalled();
         expect(workspaceService.reactivateWorkspace).not.toHaveBeenCalled();
       }
     },
   );
 
-  it('a deleted workspace is a conflict, never resumed', async () => {
-    const { service, workspaceService } = setUp({
-      activationStatus: WorkspaceActivationStatus.SUSPENDED,
-      deletedAt: new Date(),
+  it.each([
+    ['suspend', WorkspaceActivationStatus.ACTIVE],
+    ['resume', WorkspaceActivationStatus.SUSPENDED],
+  ] as const)(
+    'a deleted workspace is 409 deleted, never changed (%s)',
+    async (action, activationStatus) => {
+      const { service, workspaceService } = setUp({
+        activationStatus,
+        deletedAt: new Date(),
+      });
+
+      await expect(
+        service.setSuspension({ tenantId: TENANT_ID, action }),
+      ).rejects.toEqual(new ConflictException('deleted'));
+      expect(workspaceService.suspendWorkspace).not.toHaveBeenCalled();
+      expect(workspaceService.reactivateWorkspace).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['suspend', 'resume'] as const)(
+    'waits for no concurrent call for the same tenant: 409 busy (%s)',
+    async (action) => {
+      const { service, workspaceService, lockHeld } = setUp({});
+
+      lockHeld.value = true;
+
+      await expect(
+        service.setSuspension({ tenantId: TENANT_ID, action }),
+      ).rejects.toEqual(new ConflictException('busy'));
+      expect(workspaceService.suspendWorkspace).not.toHaveBeenCalled();
+      expect(workspaceService.reactivateWorkspace).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('AvoraProvisioningService provisioning conflicts', () => {
+  // The caller branches on these: it retries only busy.
+  it('answers stable codes in the 409 body', async () => {
+    expect(PROVISIONING_CONFLICT_CODE).toEqual({
+      BUSY: 'busy',
+      DELETED: 'deleted',
+      NOT_PROVISIONED: 'not_provisioned',
     });
 
-    await expect(
-      service.setSuspension({ tenantId: TENANT_ID, action: 'resume' }),
-    ).rejects.toBeInstanceOf(ConflictException);
-    expect(workspaceService.reactivateWorkspace).not.toHaveBeenCalled();
+    const { service, lockHeld } = setUp({});
+
+    lockHeld.value = true;
+
+    const refusal = await service
+      .setSuspension({ tenantId: TENANT_ID, action: 'suspend' })
+      .catch((error: ConflictException) => error);
+
+    expect((refusal as ConflictException).getStatus()).toBe(409);
+    expect((refusal as ConflictException).getResponse()).toMatchObject({
+      message: 'busy',
+      statusCode: 409,
+    });
   });
 
-  it('waits for no concurrent provisioning of the same tenant: 409', async () => {
-    const { service, workspaceService, lockHeld } = setUp({});
+  it('a concurrent call for the same tenant is 409 busy', async () => {
+    const { service, workspaceRepository, lockHeld } = setUp({});
 
     lockHeld.value = true;
 
     await expect(
-      service.setSuspension({ tenantId: TENANT_ID, action: 'suspend' }),
-    ).rejects.toBeInstanceOf(ConflictException);
-    expect(workspaceService.suspendWorkspace).not.toHaveBeenCalled();
+      service.ensureTenant({ tenantId: TENANT_ID, displayName: 'Tenant' }),
+    ).rejects.toEqual(new ConflictException('busy'));
+    expect(workspaceRepository.findOne).not.toHaveBeenCalled();
+  });
+
+  it('a deleted workspace is 409 deleted', async () => {
+    const { service, workspaceRepository } = setUp({
+      deletedAt: new Date(),
+    });
+
+    await expect(
+      service.ensureTenant({ tenantId: TENANT_ID, displayName: 'Renamed' }),
+    ).rejects.toEqual(new ConflictException('deleted'));
+    expect(workspaceRepository.update).not.toHaveBeenCalled();
   });
 });
 

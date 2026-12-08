@@ -40,6 +40,15 @@ export type ProvisionedTenant = TenantStatus & { created: boolean };
 
 export type SuspensionAction = 'suspend' | 'resume';
 
+// The 409 answers' codes, carried in the error message as the endpoint's
+// other errors carry theirs. The lifecycle retries only BUSY; the others
+// mean there is nothing to suspend or resume.
+export const PROVISIONING_CONFLICT_CODE = {
+  BUSY: 'busy',
+  DELETED: 'deleted',
+  NOT_PROVISIONED: 'not_provisioned',
+} as const;
+
 // Each action moves only between these two states; any other state is
 // reported back unchanged when it is already the target.
 const SUSPENSION_TRANSITIONS: Record<
@@ -120,7 +129,7 @@ export class AvoraProvisioningService {
       }
 
       if (isDefined(workspace.deletedAt)) {
-        throw new ConflictException('The tenant\'s workspace was deleted');
+        throw new ConflictException(PROVISIONING_CONFLICT_CODE.DELETED);
       }
 
       const { from, to } = SUSPENSION_TRANSITIONS[action];
@@ -137,7 +146,7 @@ export class AvoraProvisioningService {
         }
       } else if (workspace.activationStatus !== to) {
         throw new ConflictException(
-          'The tenant\'s workspace is not provisioned yet; repeat provisioning first',
+          PROVISIONING_CONFLICT_CODE.NOT_PROVISIONED,
         );
       }
 
@@ -174,9 +183,7 @@ export class AvoraProvisioningService {
       )) as Array<{ locked: boolean }>;
 
       if (row?.locked !== true) {
-        throw new ConflictException(
-          'This tenant is being provisioned by another request; retry later',
-        );
+        throw new ConflictException(PROVISIONING_CONFLICT_CODE.BUSY);
       }
 
       const result = await work();
@@ -205,7 +212,7 @@ export class AvoraProvisioningService {
     });
 
     if (isDefined(existing?.deletedAt)) {
-      throw new ConflictException('The tenant\'s workspace was deleted');
+      throw new ConflictException(PROVISIONING_CONFLICT_CODE.DELETED);
     }
 
     let workspace = existing;

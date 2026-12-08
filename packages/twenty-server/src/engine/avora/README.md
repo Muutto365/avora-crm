@@ -46,13 +46,17 @@ Directories:
   behind the same token, tenant id and `Idempotency-Key` checks, take an
   empty body (any key is 400 `invalid_input`) and answer 200
   `{tenant_id, workspace_id, status}`; an unknown tenant is 404
-  `not_found`. They set upstream's own workspace state, `activationStatus`
+  `not_found`. A 409 carries a code in `message`, as the other errors do:
+  `busy` (another call for the same tenant holds it; retry), `deleted`
+  (the workspace was deleted) or `not_provisioned` (its provisioning has
+  not finished, so there is nothing to suspend or resume). They set upstream's own workspace state, `activationStatus`
   `SUSPENDED` and back to `ACTIVE`, through upstream's suspend and
   reactivate operations; no column is added. Suspending a suspended
   workspace, or resuming an active one, answers its current state. A
-  workspace whose provisioning has not finished, or that was deleted, is
-  neither suspended nor resumed (409); a concurrent call for the same tenant
-  is 409 as for `PUT`. `PUT` on a suspended workspace applies the display
+  workspace whose provisioning has not finished (`not_provisioned`), or that
+  was deleted (`deleted`), is neither suspended nor resumed; a concurrent
+  call for the same tenant is `busy`. `PUT` answers the same `busy` and
+  `deleted`. `PUT` on a suspended workspace applies the display
   name only and leaves it suspended: only resume lifts a suspension.
 
   A suspended workspace refuses everyone. A person is refused at sign-in
