@@ -1,17 +1,20 @@
 // End-to-end smoke test against a freshly migrated server:
-// sign up, create a workspace, sign in with a password, create an API key,
-// call the REST and GraphQL APIs with it, and check that removed features
-// are refused.
+// provision two tenants through the internal endpoint, sign in with access
+// tokens from the test identity provider (test-issuer.mjs), create an API
+// key, call the REST and GraphQL APIs with it, and check that removed
+// features and upstream's own sign-in are refused.
 //
-// Usage: BASE_URL=http://localhost:3000 FRONT_DOMAIN=localhost node boot-test.mjs
+// Usage: BASE_URL=http://localhost:3000 AVORA_PROVISIONING_TOKEN_FILE=... \
+//   TEST_ISSUER_KEYS_FILE=... BOOT_STATE_FILE=... node boot-test.mjs
+
+import { randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+
+import { assertServerBinding, orgToken, startKeyServer, TENANT_A, TENANT_B, TENANT_STAFF } from './test-issuer.mjs';
 
 const BASE_URL = process.env.BASE_URL ?? 'http://localhost:3000';
-const FRONT_DOMAIN = process.env.FRONT_DOMAIN ?? 'localhost';
-const FRONT_PORT = process.env.FRONT_PORT ?? '3001';
+const PROVISIONING_TOKEN = readFileSync(process.env.AVORA_PROVISIONING_TOKEN_FILE, 'utf8').trim();
 const RUN_ID = Date.now().toString(36);
-const EMAIL = `boot-${RUN_ID}@example.com`;
-const PASSWORD = `Boot-test-${RUN_ID}-pass`;
-const SUBDOMAIN = `boot${RUN_ID}`;
 
 let failures = 0;
 
@@ -24,13 +27,15 @@ const check = (label, condition, detail) => {
   console.log(`FAIL ${label}${detail ? `: ${JSON.stringify(detail).slice(0, 600)}` : ''}`);
 };
 
-const request = async (path, { method = 'POST', body, token, origin } = {}) => {
-  const headers = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  if (origin) headers.Origin = origin;
+const request = async (path, { method = 'POST', body, token, headers = {} } = {}) => {
   const response = await fetch(`${BASE_URL}${path}`, {
     method,
-    headers,
+    redirect: 'manual',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...headers,
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await response.text();
@@ -43,120 +48,107 @@ const request = async (path, { method = 'POST', body, token, origin } = {}) => {
   return { status: response.status, json };
 };
 
-const gql = (path, query, variables, options = {}) =>
-  request(path, { body: { query, variables }, ...options });
+const gql = (path, query, variables, options = {}) => request(path, { body: { query, variables }, ...options });
 
 const errorsOf = (result) => result.json?.errors ?? [];
+
+const isRemoved = (result) =>
+  !result.json?.data?.[Object.keys(result.json?.data ?? {})[0]] &&
+  errorsOf(result).some((error) => String(error.message).includes('is not available in this distribution'));
+
+const provision = (tenantId, { token = PROVISIONING_TOKEN, key = `op-${RUN_ID}:step-1`, body } = {}) =>
+  request(`/internal/avora/v1/tenants/${tenantId}`, {
+    method: 'PUT',
+    token,
+    headers: key === null ? {} : { 'Idempotency-Key': key },
+    body,
+  });
 
 const main = async () => {
   const health = await request('/healthz', { method: 'GET' });
   check('health endpoint answers ok', health.status === 200 && health.json?.status === 'ok', health);
 
-  const signUp = await gql(
-    '/metadata',
-    `mutation ($email: String!, $password: String!) {
-      signUp(email: $email, password: $password) {
-        tokens { accessOrWorkspaceAgnosticToken { token } }
-      }
-    }`,
-    { email: EMAIL, password: PASSWORD },
-  );
-  const agnosticToken = signUp.json?.data?.signUp?.tokens?.accessOrWorkspaceAgnosticToken?.token;
-  check('sign up with email and password', Boolean(agnosticToken), signUp.json);
-  if (!agnosticToken) return;
+  // Provisioning: the only way a workspace comes to exist.
+  const noToken = await provision(TENANT_A, { token: null });
+  check('provisioning without a token is refused (401)', noToken.status === 401, noToken);
+  const wrongToken = await provision(TENANT_A, { token: `${PROVISIONING_TOKEN}x` });
+  check('provisioning with a wrong token is refused (401)', wrongToken.status === 401, wrongToken);
+  const personToken = await provision(TENANT_A, { token: orgToken({ sub: randomUUID(), roles: ['crm-admin'] }) });
+  check('provisioning with a person\'s token is refused (401)', personToken.status === 401, personToken);
+  const badTenant = await provision('not-a-tenant');
+  check('a tenant id that is not a UUID is refused (400)', badTenant.status === 400, badTenant);
+  const noKey = await provision(TENANT_A, { key: null });
+  check('provisioning without an Idempotency-Key is refused (400)', noKey.status === 400, noKey);
 
-  const created = await gql(
-    '/metadata',
-    `mutation ($input: SignUpInNewWorkspaceInput) {
-      signUpInNewWorkspace(input: $input) {
-        loginToken { token }
-        workspace { id workspaceUrls { subdomainUrl } }
-      }
-    }`,
-    { input: { displayName: SUBDOMAIN, subdomain: SUBDOMAIN } },
-    { token: agnosticToken },
-  );
-  const workspace = created.json?.data?.signUpInNewWorkspace?.workspace;
-  const loginToken = created.json?.data?.signUpInNewWorkspace?.loginToken?.token;
-  const workspaceUrl = workspace?.workspaceUrls?.subdomainUrl;
+  const createdA = await provision(TENANT_A, { body: { display_name: 'Tenant A' } });
+  const workspaceId = createdA.json?.workspace_id;
   check(
-    'create a workspace on its own subdomain',
-    Boolean(loginToken) && workspaceUrl?.startsWith(`http://${SUBDOMAIN}.${FRONT_DOMAIN}`),
-    created.json,
+    'provisioning a new tenant creates and activates its workspace (201)',
+    createdA.status === 201 && Boolean(workspaceId) && createdA.json?.status === 'ACTIVE',
+    createdA,
   );
-  if (!loginToken) return;
-  const origin = `http://${SUBDOMAIN}.${FRONT_DOMAIN}:${FRONT_PORT}`;
-
-  const exchanged = await gql(
-    '/metadata',
-    `mutation ($loginToken: String!, $origin: String!) {
-      getAuthTokensFromLoginToken(loginToken: $loginToken, origin: $origin) {
-        tokens { accessOrWorkspaceAgnosticToken { token } }
-      }
-    }`,
-    { loginToken, origin },
-    { origin },
-  );
-  const accessToken =
-    exchanged.json?.data?.getAuthTokensFromLoginToken?.tokens?.accessOrWorkspaceAgnosticToken?.token;
-  check('exchange the login token for an access token', Boolean(accessToken), exchanged.json);
-  if (!accessToken) return;
-
-  const activated = await gql(
-    '/metadata',
-    `mutation ($input: ActivateWorkspaceInput!) {
-      activateWorkspace(data: $input) { id activationStatus subdomain }
-    }`,
-    { input: { displayName: SUBDOMAIN } },
-    { token: accessToken, origin },
-  );
+  const againA = await provision(TENANT_A, { body: { display_name: 'Tenant A' } });
   check(
-    'activate the workspace (status ACTIVE)',
-    activated.json?.data?.activateWorkspace?.activationStatus === 'ACTIVE',
-    activated.json,
+    'provisioning the same tenant again is idempotent (200, same workspace)',
+    againA.status === 200 && againA.json?.workspace_id === workspaceId,
+    againA,
+  );
+  const createdB = await provision(TENANT_B, { key: `op-${RUN_ID}:step-2` });
+  const workspaceIdB = createdB.json?.workspace_id;
+  check(
+    'a second tenant gets a second workspace',
+    createdB.status === 201 && Boolean(workspaceIdB) && workspaceIdB !== workspaceId,
+    createdB,
+  );
+  // Concurrent calls for one new tenant: more than the server's database
+  // pool has connections. Exactly one creates; the others either find it or
+  // are told to retry (409); none waits on a held connection.
+  const racedTenant = 'a1b2c3d4-0000-4000-8000-00000000000d';
+  const raced = await Promise.all(
+    Array.from({ length: 12 }, (_, index) => provision(racedTenant, { key: `op-${RUN_ID}:race-${index}` })),
+  );
+  const racedStatuses = raced.map((result) => result.status);
+  const racedIds = new Set(raced.filter((result) => result.status < 300).map((result) => result.json?.workspace_id));
+  check(
+    'concurrent provisioning of one tenant creates it once, without errors',
+    racedStatuses.filter((status) => status === 201).length === 1 &&
+      racedStatuses.every((status) => [200, 201, 409].includes(status)) &&
+      racedIds.size === 1,
+    racedStatuses,
+  );
+  const settled = await provision(racedTenant, { key: `op-${RUN_ID}:race-after` });
+  check(
+    'after the race the tenant has that one workspace',
+    settled.status === 200 && racedIds.has(settled.json?.workspace_id),
+    settled,
   );
 
-  const me = await gql(
-    '/metadata',
-    '{ currentUser { email currentWorkspace { id subdomain } } }',
-    {},
-    { token: accessToken, origin },
-  );
+  const createdStaff = await provision(TENANT_STAFF, { key: `op-${RUN_ID}:step-3` });
+  const workspaceIdStaff = createdStaff.json?.workspace_id;
+  check('the staff tenant gets its own workspace', createdStaff.status === 201 && Boolean(workspaceIdStaff), createdStaff);
+  if (!workspaceId || !workspaceIdB || !workspaceIdStaff) return;
+
+  const keyServer = await startKeyServer();
+  try {
+    await signedInChecks({ workspaceId, workspaceIdB, workspaceIdStaff });
+  } finally {
+    keyServer.close();
+  }
+
+  await closedSurfaceChecks();
+};
+
+const signedInChecks = async ({ workspaceId, workspaceIdB, workspaceIdStaff }) => {
+  const admin = orgToken({ sub: randomUUID(), roles: ['crm-admin'] });
+
+  const me = await gql('/metadata', '{ currentUser { currentWorkspace { id } } }', {}, { token: admin });
   check(
-    'current user resolves to the new workspace',
-    me.json?.data?.currentUser?.currentWorkspace?.subdomain === SUBDOMAIN,
+    'a crm-admin of tenant A resolves to tenant A\'s workspace',
+    me.json?.data?.currentUser?.currentWorkspace?.id === workspaceId,
     me.json,
   );
 
-  const signIn = await gql(
-    '/metadata',
-    `mutation ($email: String!, $password: String!, $origin: String!) {
-      getLoginTokenFromCredentials(email: $email, password: $password, origin: $origin) {
-        loginToken { token }
-      }
-    }`,
-    { email: EMAIL, password: PASSWORD, origin },
-    { origin },
-  );
-  check(
-    'password sign-in on the workspace subdomain',
-    Boolean(signIn.json?.data?.getLoginTokenFromCredentials?.loginToken?.token),
-    signIn.json,
-  );
-
-  const wrongPassword = await gql(
-    '/metadata',
-    `mutation ($email: String!, $password: String!, $origin: String!) {
-      getLoginTokenFromCredentials(email: $email, password: $password, origin: $origin) {
-        loginToken { token }
-      }
-    }`,
-    { email: EMAIL, password: `${PASSWORD}-wrong`, origin },
-    { origin },
-  );
-  check('a wrong password is refused', errorsOf(wrongPassword).length > 0, wrongPassword.json);
-
-  const roles = await gql('/metadata', '{ getRoles { id label } }', {}, { token: accessToken, origin });
+  const roles = await gql('/metadata', '{ getRoles { id label } }', {}, { token: admin });
   const adminRoleId = roles.json?.data?.getRoles?.find((role) => role.label === 'Admin')?.id;
   check('list roles', Boolean(adminRoleId), roles.json);
 
@@ -164,7 +156,7 @@ const main = async () => {
     '/metadata',
     `mutation ($input: CreateApiKeyInput!) { createApiKey(input: $input) { id } }`,
     { input: { name: 'boot test', expiresAt: '2099-01-01T00:00:00Z', roleId: adminRoleId } },
-    { token: accessToken, origin },
+    { token: admin },
   );
   const apiKeyId = apiKey.json?.data?.createApiKey?.id;
   check('create an API key', Boolean(apiKeyId), apiKey.json);
@@ -175,25 +167,18 @@ const main = async () => {
       generateApiKeyToken(apiKeyId: $apiKeyId, expiresAt: $expiresAt) { token }
     }`,
     { apiKeyId, expiresAt: '2099-01-01T00:00:00Z' },
-    { token: accessToken, origin },
+    { token: admin },
   );
   const apiToken = keyToken.json?.data?.generateApiKeyToken?.token;
   check('issue the API key token', Boolean(apiToken), keyToken.json);
   if (!apiToken) return;
 
   if (process.env.BOOT_STATE_FILE) {
-    const { writeFileSync } = await import('node:fs');
-    writeFileSync(
-      process.env.BOOT_STATE_FILE,
-      JSON.stringify({ apiToken, workspaceId: workspace.id, adminRoleId }),
-    );
+    writeFileSync(process.env.BOOT_STATE_FILE, JSON.stringify({ apiToken, workspaceId, workspaceIdB, workspaceIdStaff, adminRoleId }));
   }
 
   const companyName = `Boot Test ${RUN_ID}`;
-  const createdCompany = await request('/rest/companies', {
-    body: { name: companyName },
-    token: apiToken,
-  });
+  const createdCompany = await request('/rest/companies', { body: { name: companyName }, token: apiToken });
   check(
     'REST create with the API key (201)',
     createdCompany.status === 201 && createdCompany.json?.data?.createCompany?.name === companyName,
@@ -210,12 +195,7 @@ const main = async () => {
     listed,
   );
 
-  const graphqlList = await gql(
-    '/graphql',
-    '{ companies(first: 50) { edges { node { name } } } }',
-    {},
-    { token: apiToken },
-  );
+  const graphqlList = await gql('/graphql', '{ companies(first: 50) { edges { node { name } } } }', {}, { token: apiToken });
   check(
     'GraphQL list with the API key',
     graphqlList.json?.data?.companies?.edges?.some((edge) => edge.node.name === companyName),
@@ -230,7 +210,6 @@ const main = async () => {
     '/metadata',
     `mutation { getAuthorizationUrlForSSO(input: { identityProviderId: "00000000-0000-0000-0000-000000000000", workspaceInviteHash: null }) { authorizationURL } }`,
     {},
-    { origin },
   );
   check('the per-workspace SSO entry point is refused', errorsOf(sso).length > 0 && !sso.json?.data, sso.json);
 
@@ -238,24 +217,14 @@ const main = async () => {
     '/metadata',
     `mutation { upsertRowLevelPermissionPredicates(input: { roleId: "${adminRoleId}", objectMetadataId: "${adminRoleId}", predicates: [], predicateGroups: [] }) { predicates { id } } }`,
     {},
-    { token: accessToken, origin },
+    { token: admin },
   );
   check('row-level permission writes are refused', errorsOf(rowLevel).length > 0 && !rowLevel.json?.data, rowLevel.json);
 
-  // Workflows are disabled: the record APIs and the workflow API refuse.
   const restWorkflows = await request('/rest/workflows', { method: 'GET', token: apiToken });
-  check(
-    'REST refuses workflow records',
-    restWorkflows.status >= 400 && !restWorkflows.json?.data?.workflows,
-    restWorkflows,
-  );
+  check('REST refuses workflow records', restWorkflows.status >= 400 && !restWorkflows.json?.data?.workflows, restWorkflows);
 
-  const graphqlWorkflows = await gql(
-    '/graphql',
-    '{ workflows(first: 1) { edges { node { id } } } }',
-    {},
-    { token: apiToken },
-  );
+  const graphqlWorkflows = await gql('/graphql', '{ workflows(first: 1) { edges { node { id } } } }', {}, { token: apiToken });
   check(
     'GraphQL refuses workflow records',
     errorsOf(graphqlWorkflows).length > 0 && !graphqlWorkflows.json?.data?.workflows,
@@ -266,39 +235,133 @@ const main = async () => {
     '/metadata',
     'mutation { activateWorkflowVersion(workflowVersionId: "00000000-0000-0000-0000-000000000000") }',
     {},
-    { token: accessToken, origin },
+    { token: admin },
   );
   check('the workflow API is not served', errorsOf(workflowApi).length > 0, workflowApi.json);
 
-  const workflowWebhook = await request(`/webhooks/workflows/${workspace.id}/00000000-0000-0000-0000-000000000000`, {
-    body: {},
-  });
+  const workflowWebhook = await request(`/webhooks/workflows/${workspaceId}/00000000-0000-0000-0000-000000000000`, { body: {} });
   check('the workflow webhook route is not served (404)', workflowWebhook.status === 404, workflowWebhook);
 
-  // No workspace cap: more than five workspaces can be created.
-  let extraWorkspaces = 0;
-  for (let index = 0; index < 6; index += 1) {
-    const extra = await gql(
-      '/metadata',
-      `mutation ($input: SignUpInNewWorkspaceInput) {
-        signUpInNewWorkspace(input: $input) { workspace { id } }
-      }`,
-      { input: { displayName: `${SUBDOMAIN}x${index}`, subdomain: `${SUBDOMAIN}x${index}` } },
-      { token: agnosticToken },
-    );
-    if (extra.json?.data?.signUpInNewWorkspace?.workspace?.id) extraWorkspaces += 1;
-    else check(`extra workspace ${index + 1}`, false, extra.json);
-  }
-  check('six more workspaces can be created (no workspace cap)', extraWorkspaces === 6);
-
-  const billing = await gql(
-    '/metadata',
-    '{ currentUser { currentWorkspace { billingSubscriptions { id } } } }',
-    {},
-    { token: accessToken, origin },
-  );
+  const billing = await gql('/metadata', '{ currentUser { currentWorkspace { billingSubscriptions { id } } } }', {}, { token: admin });
   check('billing fields are not part of the API', errorsOf(billing).length > 0, billing.json);
+
+  // Upstream operations a signed-in person may not use either.
+  const closedForPeople = [
+    ['a playground token', 'mutation { generatePlaygroundToken { token } }', {}],
+    [
+      'creating a workspace',
+      'mutation ($input: SignUpInNewWorkspaceInput) { signUpInNewWorkspace(input: $input) { workspace { id } } }',
+      { input: { displayName: `x${RUN_ID}`, subdomain: `x${RUN_ID}` } },
+    ],
+    [
+      'activating a workspace',
+      'mutation ($input: ActivateWorkspaceInput!) { activateWorkspace(data: $input) { id } }',
+      { input: { displayName: 'x' } },
+    ],
+    [
+      'minting an application token for oneself',
+      'mutation ($applicationId: UUID!) { generateApplicationToken(applicationId: $applicationId) { applicationAccessToken { token } } }',
+      { applicationId: randomUUID() },
+    ],
+    [
+      'renewing an application token',
+      'mutation ($token: String!) { renewApplicationToken(applicationRefreshToken: $token) { applicationAccessToken { token } } }',
+      { token: 'x' },
+    ],
+    [
+      'a front component with an application token',
+      'query ($id: UUID!) { frontComponent(id: $id) { id } }',
+      { id: randomUUID() },
+    ],
+    [
+      'impersonation',
+      'mutation ($userId: UUID!, $workspaceId: UUID!) { impersonate(userId: $userId, workspaceId: $workspaceId) { workspace { id } } }',
+      { userId: randomUUID(), workspaceId: workspaceIdB },
+    ],
+  ];
+  for (const [label, query, variables] of closedForPeople) {
+    const result = await gql('/metadata', query, variables, { token: admin });
+    check(`refused for a signed-in admin: ${label}`, isRemoved(result), result.json);
+  }
+
+  const userCount = async (token) =>
+    (await gql('/metadata', '{ currentUser { currentWorkspace { id } } }', {}, { token })).json?.data?.currentUser
+      ?.currentWorkspace?.id;
+  check(
+    'a crm-admin of tenant B resolves to tenant B\'s workspace only',
+    (await userCount(orgToken({ sub: randomUUID(), roles: ['crm-admin'], tenant: TENANT_B }))) === workspaceIdB,
+  );
 };
+
+const closedSurfaceChecks = async () => {
+  const email = `closed-${RUN_ID}@example.test`;
+  const password = `Closed-${RUN_ID}-pass`;
+  const origin = 'http://localhost:3001';
+
+  const closedPublic = [
+    ['password sign-up', 'mutation ($email: String!, $password: String!) { signUp(email: $email, password: $password) { availableWorkspaces { availableWorkspacesForSignIn { id } } } }', { email, password }],
+    ['password sign-in', 'mutation ($email: String!, $password: String!) { signIn(email: $email, password: $password) { availableWorkspaces { availableWorkspacesForSignIn { id } } } }', { email, password }],
+    [
+      'login token from credentials',
+      'mutation ($email: String!, $password: String!, $origin: String!) { getLoginTokenFromCredentials(email: $email, password: $password, origin: $origin) { loginToken { token } } }',
+      { email, password, origin },
+    ],
+    [
+      'login token exchange',
+      'mutation ($loginToken: String!, $origin: String!) { getAuthTokensFromLoginToken(loginToken: $loginToken, origin: $origin) { tokens { accessOrWorkspaceAgnosticToken { token } } } }',
+      { loginToken: 'x', origin },
+    ],
+    [
+      'one-time code',
+      'mutation ($otp: String!, $loginToken: String!, $captchaToken: String, $origin: String!) { getAuthTokensFromOTP(otp: $otp, loginToken: $loginToken, captchaToken: $captchaToken, origin: $origin) { tokens { accessOrWorkspaceAgnosticToken { token } } } }',
+      { otp: '000000', loginToken: 'x', captchaToken: null, origin },
+    ],
+    ['token renewal', 'mutation ($appToken: String!) { renewToken(appToken: $appToken) { tokens { accessOrWorkspaceAgnosticToken { token } } } }', { appToken: 'x' }],
+    ['the account lookup', 'query ($email: String!) { checkUserExists(email: $email) { exists } }', { email }],
+    ['password reset mail', 'mutation ($email: String!) { emailPasswordResetLink(email: $email) { success } }', { email }],
+    [
+      'password reset',
+      'mutation ($token: String!, $password: String!) { updatePasswordViaResetToken(passwordResetToken: $token, newPassword: $password) { success } }',
+      { token: 'x', password },
+    ],
+    [
+      'two-factor provisioning',
+      'mutation ($loginToken: String!, $origin: String!) { initiateOTPProvisioning(loginToken: $loginToken, origin: $origin) { uri } }',
+      { loginToken: 'x', origin },
+    ],
+    ['the public workspace query', 'query ($origin: String!) { getPublicWorkspaceDataByDomain(origin: $origin) { id } }', { origin }],
+  ];
+  for (const [label, query, variables] of closedPublic) {
+    const result = await gql('/metadata', query, variables);
+    check(`closed: ${label}`, isRemoved(result), result.json);
+  }
+
+  const closedRoutes = [
+    ['GET', '/auth/google'],
+    ['GET', '/auth/microsoft'],
+    ['GET', '/auth/google-apis/get-access-token'],
+    ['GET', '/auth/microsoft-apis/get-access-token'],
+    ['POST', '/oauth/register'],
+    ['POST', '/oauth/token'],
+    ['GET', '/.well-known/oauth-authorization-server'],
+    ['GET', '/client-config'],
+  ];
+  for (const [method, path] of closedRoutes) {
+    const result = await request(path, { method, body: method === 'POST' ? {} : undefined });
+    // The guard's own message, so that a route that does not exist at all
+    // (a typo here) cannot pass as closed.
+    check(
+      `closed (404): ${method} ${path}`,
+      result.status === 404 && JSON.stringify(result.json).includes('Not available in this distribution'),
+      result,
+    );
+  }
+
+  const cookieOnly = await request('/rest/companies', { method: 'GET', headers: { Cookie: 'twenty-session=anything' } });
+  check('a session cookie is not a credential (401)', cookieOnly.status === 401, cookieOnly);
+};
+
+assertServerBinding();
 
 main()
   .catch((error) => {

@@ -17,7 +17,7 @@ marked *to decide* are not settled yet.
 | Custom objects and fields, views, filters, sorting | |
 | Import and export | |
 | REST and GraphQL APIs, API keys, webhooks | The integration surface for other services |
-| Apps and logic functions | Installed apps and their logic functions keep working |
+| Apps and logic functions | Installed apps and their logic functions keep working. **Their HTTP routes stay public as upstream ships them**: an app's route that does not require a token is served without one, so an admin who installs or publishes such an app exposes that route to anyone. *To decide*: keep this, or require a token on every app route |
 | Roles, object and field permissions | Row-level permissions are not included (see Removed) |
 
 ## Disabled
@@ -26,8 +26,15 @@ marked *to decide* are not settled yet.
 |---|---|---|
 | Workflows and automation | Workflow modules, workflow API and webhook routes, the worker's workflow queue and the five workflow scheduled jobs are unwired; the record APIs refuse workflow objects; new workspaces get no sample workflows and no workflows navigation folder | A separate automation service |
 | AI chat, agents and the built-in MCP servers | Credit-gated in this distribution, so unavailable; not yet unwired | A separate agent service and our own MCP endpoints |
-| Google and Microsoft sign-in | Configuration (off by default) | The central identity provider |
-| Getting-started and marketplace catalogue | *to do*: not yet closed | |
+| Upstream sign-in and accounts: password sign-in, sign-up and reset, the account lookup, login tokens, one-time codes, token renewal, session cookies and upstream access tokens | The resolver operations and REST routes are refused (a global guard; GraphQL answers "is not available in this distribution", REST 404); only bearer tokens from a bound OIDC provider, API keys and application tokens authenticate | The central identity provider (OIDC bearer tokens) |
+| Google and Microsoft sign-in, and their mail and calendar connection flows | Routes refused by the same guard; configuration off by default | The central identity provider |
+| Two-factor authentication | All operations refused | The central identity provider |
+| Impersonation | All operations refused | None in the application |
+| The upstream OAuth server, client registration and discovery documents | Token, registration, discovery and well-known routes refused | The central identity provider |
+| Creating, activating and deleting workspaces by people; the public workspace query | Operations refused | Workspaces are created only through the internal provisioning endpoint (`PUT /internal/avora/v1/tenants/{tenant_id}`), one per tenant |
+| Minting application tokens on a person's behalf (`generateApplicationToken`, `renewApplicationToken`) and the front-component query that hands one out | Operations refused: these tokens carry the person's identity and renew themselves, so they would outlive the person's access at the identity provider. This also closes app development against this server with the SDK's dev mode. Logic functions still receive short-lived tokens from the server | Apps developed against a development instance |
+| The client configuration endpoint, mail-provider webhooks, unsubscribe links, app-registration claims and the marketplace's public catalogue | Routes refused | Not needed without the web client and mail sync |
+| Getting-started and marketplace catalogue | The marketplace's public catalogue is refused (see above); *to do*: the signed-in catalogue and getting-started are not yet closed | |
 | Mail and calendar sync with Google and Microsoft | Not offered: configuration (all four mail and calendar providers off by default); *to do*: entry points not yet closed | The central mail service. The CRM links to mail threads by reference and shows them from that service; it keeps no copy of mail |
 
 ## Removed
@@ -36,7 +43,7 @@ marked *to decide* are not settled yet.
 |---|---|---|
 | Billing, plans, credits, usage-based charges | Commercial in upstream | Central billing; seats are counted from the identity provider |
 | Workspace cap without a licence key | Licence enforcement | No cap |
-| Per-workspace SSO (SAML/OIDC configured in the app) | Commercial in upstream | The central identity provider (single sign-on for every workspace, coming next) |
+| Per-workspace SSO (SAML/OIDC configured in the app) | Commercial in upstream | The central identity provider (OIDC bearer tokens for every workspace) |
 | Custom domains and hostname management | Commercial in upstream | The hosting edge |
 | Row-level permissions and record sharing | Commercial in upstream | Planned as an adapter over the identity provider's roles and groups |
 | Audit and event-log viewer | Commercial in upstream | A central audit log |

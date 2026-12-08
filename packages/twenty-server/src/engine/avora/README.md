@@ -31,3 +31,13 @@ Directories:
   (issuer and subject, never email). The tenant's workspace must already
   exist; the person's client role decides their role in it on every request,
   and no role grants nothing.
+- `closed-auth/`: a global guard that refuses upstream's own sign-in and
+  account operations and every tokenless endpoint not on its allowlist.
+  Its test pins the allowlist and the set of files that mark handlers as
+  tokenless.
+- `provisioning/`: `PUT /internal/avora/v1/tenants/{tenant_id}`, the only
+  way a workspace is created. It is idempotent per tenant, requires an
+  `Idempotency-Key`, and is authenticated by a static token read from the
+  file named in `AVORA_PROVISIONING_TOKEN_FILE` (a secret mounted as a
+  file), compared in constant time. Without that file the endpoint refuses
+  everything.

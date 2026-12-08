@@ -37,6 +37,14 @@ application), the commercial-licence plumbing, hostname management (handled
 outside the application), the event-log viewer, and row-level permission
 tests. An upgrade should drop them again.
 
+Entry points closed in this repository:
+upstream sign-in, accounts, two-factor, impersonation, the OAuth server and
+workspace creation by people are refused by a global guard
+(packages/twenty-server/src/engine/avora/closed-auth/). Its test pins every
+source file that marks a handler as tokenless, so an upgrade that adds one
+fails CI until the new endpoint is reviewed. FEATURES.md lists what is
+closed.
+
 Replacements written for this distribution live under
 packages/twenty-server/src/engine/avora/. Each placeholder refuses by
 default; see the README files there.
