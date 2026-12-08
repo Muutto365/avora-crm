@@ -1,4 +1,9 @@
-import { ConflictException, Injectable, Logger } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 
 import { createHash } from 'crypto';
@@ -25,11 +30,30 @@ import { WorkspaceCacheService } from 'src/engine/workspace-cache/services/works
 // roles, which the identity provider decides, can always be lowered.
 export const PROVISIONING_USER_EMAIL = 'provisioning@users.invalid';
 
-export type ProvisionedTenant = {
+export type TenantStatus = {
   tenantId: string;
   workspaceId: string;
   status: WorkspaceActivationStatus;
-  created: boolean;
+};
+
+export type ProvisionedTenant = TenantStatus & { created: boolean };
+
+export type SuspensionAction = 'suspend' | 'resume';
+
+// Each action moves only between these two states; any other state is
+// reported back unchanged when it is already the target.
+const SUSPENSION_TRANSITIONS: Record<
+  SuspensionAction,
+  { from: WorkspaceActivationStatus; to: WorkspaceActivationStatus }
+> = {
+  suspend: {
+    from: WorkspaceActivationStatus.ACTIVE,
+    to: WorkspaceActivationStatus.SUSPENDED,
+  },
+  resume: {
+    from: WorkspaceActivationStatus.SUSPENDED,
+    to: WorkspaceActivationStatus.ACTIVE,
+  },
 };
 
 // Subdomains are unused here (no web client) but unique and at most 30
@@ -67,6 +91,72 @@ export class AvoraProvisioningService {
     tenantId: string;
     displayName: string | undefined;
   }): Promise<ProvisionedTenant> {
+    return this.withTenantLock(tenantId, () =>
+      this.ensureTenantLocked({ tenantId, displayName }),
+    );
+  }
+
+  // Suspension uses upstream's own workspace state: a suspended workspace
+  // keeps all its data and refuses every token. Idempotent: suspending a
+  // suspended workspace, or resuming an active one, changes nothing. A
+  // workspace whose provisioning has not finished is neither: suspending it
+  // would stop provisioning from finishing, and resuming it would mark a
+  // workspace without its data model active.
+  async setSuspension({
+    tenantId,
+    action,
+  }: {
+    tenantId: string;
+    action: SuspensionAction;
+  }): Promise<TenantStatus> {
+    return this.withTenantLock(tenantId, async () => {
+      const workspace = await this.workspaceRepository.findOne({
+        where: { tenantId },
+        withDeleted: true,
+      });
+
+      if (!isDefined(workspace)) {
+        throw new NotFoundException('not_found');
+      }
+
+      if (isDefined(workspace.deletedAt)) {
+        throw new ConflictException('The tenant\'s workspace was deleted');
+      }
+
+      const { from, to } = SUSPENSION_TRANSITIONS[action];
+
+      if (workspace.activationStatus === from) {
+        this.logger.log(
+          `${action === 'suspend' ? 'Suspending' : 'Resuming'} workspace ${workspace.id}`,
+        );
+
+        if (action === 'suspend') {
+          await this.workspaceService.suspendWorkspace(workspace.id);
+        } else {
+          await this.workspaceService.reactivateWorkspace(workspace.id);
+        }
+      } else if (workspace.activationStatus !== to) {
+        throw new ConflictException(
+          'The tenant\'s workspace is not provisioned yet; repeat provisioning first',
+        );
+      }
+
+      const final = await this.workspaceRepository.findOneOrFail({
+        where: { id: workspace.id },
+      });
+
+      return {
+        tenantId,
+        workspaceId: final.id,
+        status: final.activationStatus,
+      };
+    });
+  }
+
+  private async withTenantLock<TResult>(
+    tenantId: string,
+    work: () => Promise<TResult>,
+  ): Promise<TResult> {
     const queryRunner = this.coreDataSource.createQueryRunner();
 
     await queryRunner.connect();
@@ -89,7 +179,7 @@ export class AvoraProvisioningService {
         );
       }
 
-      const result = await this.ensureTenantLocked({ tenantId, displayName });
+      const result = await work();
 
       await queryRunner.commitTransaction();
 
@@ -134,6 +224,8 @@ export class AvoraProvisioningService {
       );
     }
 
+    // A suspended workspace stays suspended: provisioning applies the display
+    // name only, and only resume lifts the suspension.
     const isSettled =
       workspace.activationStatus === WorkspaceActivationStatus.ACTIVE ||
       workspace.activationStatus === WorkspaceActivationStatus.SUSPENDED;

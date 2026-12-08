@@ -32,7 +32,10 @@ export const PUBLIC_ENDPOINT_ALLOWLIST: ReadonlyMap<
   [ServerRouteTriggerController, ['get', 'post']],
   [RouteTriggerController, ['get', 'post', 'put', 'patch', 'delete']],
   // Tenant provisioning, behind its own service token.
-  [AvoraProvisioningController, ['putTenant']],
+  [
+    AvoraProvisioningController,
+    ['putTenant', 'suspendTenant', 'resumeTenant'],
+  ],
 ]);
 
 // Sign-in is the identity provider's. Of upstream's sign-in, sign-up,

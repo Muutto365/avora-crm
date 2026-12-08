@@ -1,0 +1,232 @@
+import { ConflictException, NotFoundException } from '@nestjs/common';
+
+import { WorkspaceActivationStatus } from 'twenty-shared/workspace';
+
+import { AvoraProvisioningService } from 'src/engine/avora/provisioning/avora-provisioning.service';
+
+const TENANT_ID = 'a1b2c3d4-0000-4000-8000-00000000000a';
+const WORKSPACE_ID = 'b1b2c3d4-0000-4000-8000-00000000000a';
+
+type StoredWorkspace = {
+  id: string;
+  tenantId: string;
+  displayName: string;
+  activationStatus: WorkspaceActivationStatus;
+  deletedAt: Date | null;
+};
+
+// An in-memory workspace table behind upstream's own suspend and
+// reactivate operations, which move between exactly these states.
+const setUp = (initial: Partial<StoredWorkspace> | null) => {
+  let stored: StoredWorkspace | null =
+    initial === null
+      ? null
+      : {
+          id: WORKSPACE_ID,
+          tenantId: TENANT_ID,
+          displayName: 'Tenant',
+          activationStatus: WorkspaceActivationStatus.ACTIVE,
+          deletedAt: null,
+          ...initial,
+        };
+
+  const workspaceRepository = {
+    findOne: jest.fn(async () => (stored === null ? null : { ...stored })),
+    findOneOrFail: jest.fn(async () => {
+      if (stored === null) {
+        throw new Error('not found');
+      }
+
+      return { ...stored };
+    }),
+    update: jest.fn(async (_id: string, values: Partial<StoredWorkspace>) => {
+      stored = { ...(stored as StoredWorkspace), ...values };
+    }),
+  };
+
+  const workspaceService = {
+    suspendWorkspace: jest.fn(async () => {
+      if (stored?.activationStatus === WorkspaceActivationStatus.SUSPENDED) {
+        return false;
+      }
+      stored = {
+        ...(stored as StoredWorkspace),
+        activationStatus: WorkspaceActivationStatus.SUSPENDED,
+      };
+
+      return true;
+    }),
+    reactivateWorkspace: jest.fn(async () => {
+      stored = {
+        ...(stored as StoredWorkspace),
+        activationStatus: WorkspaceActivationStatus.ACTIVE,
+      };
+
+      return true;
+    }),
+    activateWorkspace: jest.fn(),
+  };
+
+  const lockHeld = { value: false };
+  const queryRunner = {
+    connect: jest.fn(),
+    startTransaction: jest.fn(),
+    query: jest.fn(async () => [{ locked: !lockHeld.value }]),
+    commitTransaction: jest.fn(),
+    rollbackTransaction: jest.fn(),
+    release: jest.fn(),
+    isTransactionActive: false,
+  };
+
+  const coreEntityCacheService = { invalidate: jest.fn() };
+
+  const service = new AvoraProvisioningService(
+    workspaceRepository as never,
+    {} as never,
+    {} as never,
+    { createQueryRunner: () => queryRunner } as never,
+    {} as never,
+    {} as never,
+    workspaceService as never,
+    {} as never,
+    coreEntityCacheService as never,
+  );
+
+  return {
+    service,
+    workspaceService,
+    workspaceRepository,
+    coreEntityCacheService,
+    lockHeld,
+    current: () => stored,
+  };
+};
+
+describe('AvoraProvisioningService suspension', () => {
+  it('suspends an active workspace with upstream\'s own suspension', async () => {
+    const { service, workspaceService, current } = setUp({});
+
+    await expect(
+      service.setSuspension({ tenantId: TENANT_ID, action: 'suspend' }),
+    ).resolves.toEqual({
+      tenantId: TENANT_ID,
+      workspaceId: WORKSPACE_ID,
+      status: WorkspaceActivationStatus.SUSPENDED,
+    });
+    expect(workspaceService.suspendWorkspace).toHaveBeenCalledWith(
+      WORKSPACE_ID,
+    );
+    expect(current()?.deletedAt).toBeNull();
+  });
+
+  it('resumes a suspended workspace', async () => {
+    const { service, workspaceService } = setUp({
+      activationStatus: WorkspaceActivationStatus.SUSPENDED,
+    });
+
+    await expect(
+      service.setSuspension({ tenantId: TENANT_ID, action: 'resume' }),
+    ).resolves.toMatchObject({ status: WorkspaceActivationStatus.ACTIVE });
+    expect(workspaceService.reactivateWorkspace).toHaveBeenCalledWith(
+      WORKSPACE_ID,
+    );
+  });
+
+  it.each([
+    ['suspending a suspended', 'suspend', WorkspaceActivationStatus.SUSPENDED],
+    ['resuming an active', 'resume', WorkspaceActivationStatus.ACTIVE],
+  ] as const)(
+    '%s workspace changes nothing and answers its status',
+    async (_label, action, status) => {
+      const { service, workspaceService } = setUp({ activationStatus: status });
+
+      await expect(
+        service.setSuspension({ tenantId: TENANT_ID, action }),
+      ).resolves.toEqual({
+        tenantId: TENANT_ID,
+        workspaceId: WORKSPACE_ID,
+        status,
+      });
+      expect(workspaceService.suspendWorkspace).not.toHaveBeenCalled();
+      expect(workspaceService.reactivateWorkspace).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['suspend', 'resume'] as const)(
+    'an unknown tenant is 404 not_found (%s)',
+    async (action) => {
+      const { service } = setUp(null);
+
+      await expect(
+        service.setSuspension({ tenantId: TENANT_ID, action }),
+      ).rejects.toEqual(new NotFoundException('not_found'));
+    },
+  );
+
+  it.each([
+    WorkspaceActivationStatus.PENDING_CREATION,
+    WorkspaceActivationStatus.ONGOING_CREATION,
+  ])(
+    'a workspace whose provisioning has not finished (%s) is neither suspended nor resumed',
+    async (activationStatus) => {
+      for (const action of ['suspend', 'resume'] as const) {
+        const { service, workspaceService } = setUp({ activationStatus });
+
+        await expect(
+          service.setSuspension({ tenantId: TENANT_ID, action }),
+        ).rejects.toBeInstanceOf(ConflictException);
+        expect(workspaceService.suspendWorkspace).not.toHaveBeenCalled();
+        expect(workspaceService.reactivateWorkspace).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('a deleted workspace is a conflict, never resumed', async () => {
+    const { service, workspaceService } = setUp({
+      activationStatus: WorkspaceActivationStatus.SUSPENDED,
+      deletedAt: new Date(),
+    });
+
+    await expect(
+      service.setSuspension({ tenantId: TENANT_ID, action: 'resume' }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(workspaceService.reactivateWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('waits for no concurrent provisioning of the same tenant: 409', async () => {
+    const { service, workspaceService, lockHeld } = setUp({});
+
+    lockHeld.value = true;
+
+    await expect(
+      service.setSuspension({ tenantId: TENANT_ID, action: 'suspend' }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(workspaceService.suspendWorkspace).not.toHaveBeenCalled();
+  });
+});
+
+describe('AvoraProvisioningService provisioning a suspended workspace', () => {
+  it('applies the display name only and keeps it suspended', async () => {
+    const { service, workspaceService, workspaceRepository, current } = setUp(
+      { activationStatus: WorkspaceActivationStatus.SUSPENDED },
+    );
+
+    await expect(
+      service.ensureTenant({ tenantId: TENANT_ID, displayName: 'Renamed' }),
+    ).resolves.toEqual({
+      tenantId: TENANT_ID,
+      workspaceId: WORKSPACE_ID,
+      status: WorkspaceActivationStatus.SUSPENDED,
+      created: false,
+    });
+    expect(workspaceRepository.update).toHaveBeenCalledWith(WORKSPACE_ID, {
+      displayName: 'Renamed',
+    });
+    expect(current()).toMatchObject({
+      displayName: 'Renamed',
+      activationStatus: WorkspaceActivationStatus.SUSPENDED,
+    });
+    expect(workspaceService.activateWorkspace).not.toHaveBeenCalled();
+    expect(workspaceService.reactivateWorkspace).not.toHaveBeenCalled();
+  });
+});

@@ -101,7 +101,10 @@ describe('public endpoints', () => {
       ],
       ['ServerRouteTriggerController', ['get', 'post']],
       ['RouteTriggerController', ['get', 'post', 'put', 'patch', 'delete']],
-      ['AvoraProvisioningController', ['putTenant']],
+      [
+        'AvoraProvisioningController',
+        ['putTenant', 'suspendTenant', 'resumeTenant'],
+      ],
     ]);
   });
 

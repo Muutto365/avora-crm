@@ -38,8 +38,6 @@ import { NavigationMenuItemModule } from 'src/engine/metadata-modules/navigation
 import { ObjectMetadataModule } from 'src/engine/metadata-modules/object-metadata/object-metadata.module';
 import { WebhookJobModule } from 'src/engine/metadata-modules/webhook/jobs/webhook-job.module';
 import { SubscriptionsModule } from 'src/engine/subscriptions/subscriptions.module';
-import { CleanOnboardingWorkspacesJob } from 'src/engine/workspace-manager/workspace-cleaner/crons/clean-onboarding-workspaces.job';
-import { CleanSuspendedWorkspacesJob } from 'src/engine/workspace-manager/workspace-cleaner/crons/clean-suspended-workspaces.job';
 import { CleanWorkspaceDeletionWarningUserVarsJob } from 'src/engine/workspace-manager/workspace-cleaner/jobs/clean-workspace-deletion-warning-user-vars.job';
 import { WorkspaceCleanerModule } from 'src/engine/workspace-manager/workspace-cleaner/workspace-cleaner.module';
 import { CalendarEventParticipantManagerModule } from 'src/modules/calendar/calendar-event-participant-manager/calendar-event-participant-manager.module';
@@ -87,8 +85,6 @@ import { TimelineActivityModule } from 'src/modules/timeline/timeline-activity.m
     OnboardingModule,
   ],
   providers: [
-    CleanSuspendedWorkspacesJob,
-    CleanOnboardingWorkspacesJob,
     EmailSenderJob,
     SendCampaignEmailJob,
     MaterializeCampaignJob,
