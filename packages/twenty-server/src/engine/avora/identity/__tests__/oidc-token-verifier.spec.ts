@@ -90,9 +90,12 @@ const orgClaims = (overrides: Record<string, unknown> = {}) =>
     iss: ORG_ISSUER,
     azp: 'tenant-client',
     resource_access: undefined,
+    // The alias deliberately differs from the tenant: the tenant is the
+    // tenant_id attribute only.
     organization: {
-      [TENANT_A]: {
+      'tenant-a': {
         id: '11111111-2222-4333-8444-555555555555',
+        tenant_id: [TENANT_A],
         resource_access: { 'avora-crm': { roles: ['crm-member'] } },
       },
     },
@@ -143,7 +146,7 @@ describe('OidcTokenVerifier', () => {
     });
   });
 
-  it('maps an organization token to the organization alias and its own roles', async () => {
+  it('maps an organization token to its tenant_id attribute and its own roles', async () => {
     const result = await makeVerifier().verify(sign(orgClaims(), orgKey));
 
     expect(result).toMatchObject({
@@ -158,7 +161,7 @@ describe('OidcTokenVerifier', () => {
         orgClaims({
           resource_access: { 'avora-crm': { roles: ['crm-admin'] } },
           realm_access: { roles: ['crm-admin'] },
-          organization: { [TENANT_A]: { id: 'x' } },
+          organization: { 'tenant-a': { id: 'x', tenant_id: [TENANT_A] } },
         }),
         orgKey,
       ),
@@ -223,20 +226,43 @@ describe('OidcTokenVerifier', () => {
     [
       'two organizations',
       () =>
-        sign(orgClaims({ organization: { [TENANT_A]: {}, [TENANT_B]: {} } }), orgKey),
+        sign(
+          orgClaims({
+            organization: {
+              a: { tenant_id: [TENANT_A] },
+              b: { tenant_id: [TENANT_B] },
+            },
+          }),
+          orgKey,
+        ),
     ],
     ['an organization list without entries', () => sign(orgClaims({ organization: [TENANT_A] }), orgKey)],
     [
-      'an organization alias that is not a tenant id',
+      'an organization without a tenant_id attribute',
       () => sign(orgClaims({ organization: { 'some-company': {} } }), orgKey),
     ],
     [
-      'an organization alias naming a tenant bound to a fixed issuer',
+      'an organization alias that is a tenant id, without a tenant_id attribute',
+      () => sign(orgClaims({ organization: { [TENANT_A]: { id: 'x' } } }), orgKey),
+    ],
+    [
+      'a tenant_id that is not a canonical UUID',
+      () =>
+        sign(
+          orgClaims({
+            organization: { acme: { tenant_id: [TENANT_A.toUpperCase()] } },
+          }),
+          orgKey,
+        ),
+    ],
+    [
+      'a tenant_id naming a tenant bound to a fixed issuer',
       () =>
         sign(
           orgClaims({
             organization: {
-              [FIXED_TENANT]: {
+              acme: {
+                tenant_id: [FIXED_TENANT],
                 resource_access: { 'avora-crm': { roles: ['crm-admin'] } },
               },
             },

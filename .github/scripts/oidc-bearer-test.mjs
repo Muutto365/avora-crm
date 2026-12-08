@@ -201,9 +201,11 @@ const main = async (db) => {
     ['an HS256 token', mint(personClaims({ sub }), { alg: 'HS256' })],
     ['a token without key id', mint(personClaims({ sub }), { kid: null })],
     ['no organization claim', orgToken({ sub, organization: undefined })],
-    ['two organizations', orgToken({ sub, organization: { [TENANT_A]: {}, [TENANT_B]: {} } })],
-    ['an organization alias that is not a tenant id', orgToken({ sub, organization: { acme: {} } })],
-    ['an organization alias naming the staff tenant', orgToken({ sub, roles: ['crm-admin'], tenant: TENANT_STAFF })],
+    ['two organizations', orgToken({ sub, organization: { a: { tenant_id: [TENANT_A] }, b: { tenant_id: [TENANT_B] } } })],
+    ['an organization without tenant_id', orgToken({ sub, organization: { acme: {} } })],
+    ['an organization alias that is a tenant id, without tenant_id', orgToken({ sub, organization: { [TENANT_A]: {} } })],
+    ['a tenant_id that is not a canonical UUID', orgToken({ sub, organization: { acme: { tenant_id: [TENANT_A.toUpperCase()] } } })],
+    ['a tenant_id naming the staff tenant', orgToken({ sub, roles: ['crm-admin'], tenant: TENANT_STAFF })],
   ];
   for (const [label, token] of unauthenticated) {
     const result = await rest(token);

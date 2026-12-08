@@ -84,7 +84,8 @@ export const personClaims = ({ issuer = ORG_ISSUER, sub, roles = ['crm-member'],
   family_name: sub.slice(0, 8),
   ...(issuer === FIXED_ISSUER
     ? { resource_access: { 'avora-crm': { roles } } }
-    : { organization: { [tenant]: { id: randomUUID(), resource_access: { 'avora-crm': { roles } } } } }),
+    // The alias differs from the tenant on purpose: the tenant is the Organization's tenant_id attribute.
+    : { organization: { [`org-${tenant.slice(0, 8)}`]: { id: randomUUID(), tenant_id: [tenant], resource_access: { 'avora-crm': { roles } } } } }),
   ...overrides,
 });
 

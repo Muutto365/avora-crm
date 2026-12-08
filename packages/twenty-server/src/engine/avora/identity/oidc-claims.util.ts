@@ -49,14 +49,96 @@ export const mapClientRoles = (roles: string[]): CrmRoleKey | null =>
   OIDC_CLIENT_ROLE_MAPPING.find(({ clientRole }) => roles.includes(clientRole))
     ?.crmRole ?? null;
 
+// The tenant of an organization token: the `tenant_id` attribute of its
+// single Organization, never the Organization's id and never its alias. This
+// is the same rule, with the same refusals, as
+// `avora_iam_client.tenant_from_organization_claim`.
+//
+// The claim carries every Organization attribute as a list of strings, merged
+// into the Organization's entry:
+//
+//   {"organization": {"<alias>": {"id": "<org uuid>", "tenant_id": ["<tenant uuid>"], ...}}}
+//
+// It never guesses: no Organization, several, the list-of-aliases shape, or a
+// missing, multi-valued, non-list, non-string or non-canonical `tenant_id` are
+// all refused. There is no fallback to the alias or the id, even when either
+// happens to be a UUID. A reason is for logs only and never carries a claim
+// value.
+export const ORGANIZATION_CLAIM = 'organization';
+export const TENANT_ID_ATTRIBUTE = 'tenant_id';
+
+export type OrganizationTenantResult =
+  | { ok: true; tenantId: string; organization: Record<string, unknown> }
+  | { ok: false; reason: string };
+
+export const tenantFromOrganizationClaim = (
+  claims: Record<string, unknown>,
+): OrganizationTenantResult => {
+  const value = claims[ORGANIZATION_CLAIM];
+
+  if (!isPlainObject(value) || Object.keys(value).length === 0) {
+    return { ok: false, reason: 'the token names no organization' };
+  }
+
+  const entries = Object.values(value);
+
+  if (entries.length !== 1) {
+    return {
+      ok: false,
+      reason: 'the token names more than one organization',
+    };
+  }
+
+  const [organization] = entries;
+
+  if (!isPlainObject(organization)) {
+    return { ok: false, reason: 'the organization entry is malformed' };
+  }
+
+  const attribute = organization[TENANT_ID_ATTRIBUTE];
+
+  if (attribute === undefined || attribute === null) {
+    return {
+      ok: false,
+      reason: 'the organization in the token has no tenant_id',
+    };
+  }
+
+  if (!Array.isArray(attribute)) {
+    return { ok: false, reason: 'the organization tenant_id is not a list' };
+  }
+
+  if (attribute.length !== 1) {
+    return {
+      ok: false,
+      reason: 'the organization tenant_id is not exactly one value',
+    };
+  }
+
+  const [identifier] = attribute;
+
+  if (typeof identifier !== 'string') {
+    return { ok: false, reason: 'the organization tenant_id is not a string' };
+  }
+
+  // Canonical only: lowercase, hyphenated, no braces, prefix or whitespace.
+  if (!isUuid(identifier)) {
+    return {
+      ok: false,
+      reason: 'the organization tenant_id is not a canonical UUID',
+    };
+  }
+
+  return { ok: true, tenantId: identifier, organization };
+};
+
 // Reads the tenant and the role from already verified claims.
 //
 // fixed: the tenant is the binding's; roles are the flat client roles.
-// organization: the `organization` claim must be an object naming exactly one
-// organization, keyed by its alias, which is the tenant id (a UUID). Roles
-// are read only from inside that organization's entry: roles anywhere else
-// in the token may come from another organization or a direct grant, and
-// never count.
+// organization: the tenant is the single Organization's `tenant_id` attribute
+// (tenantFromOrganizationClaim). Roles are read only from inside that
+// organization's entry: roles anywhere else in the token may come from
+// another organization or a direct grant, and never count.
 export const readTenantAndRole = (
   binding: OidcTenantBinding,
   claims: Record<string, unknown>,
@@ -70,39 +152,15 @@ export const readTenantAndRole = (
     };
   }
 
-  const organizations = claims.organization;
+  const tenant = tenantFromOrganizationClaim(claims);
 
-  if (!isPlainObject(organizations)) {
-    return { ok: false, reason: 'organization claim missing or malformed' };
-  }
-
-  const aliases = Object.keys(organizations);
-
-  if (aliases.length !== 1) {
-    return {
-      ok: false,
-      reason:
-        aliases.length === 0
-          ? 'organization claim is empty'
-          : 'organization claim names more than one organization',
-    };
-  }
-
-  const [alias] = aliases;
-
-  if (!isUuid(alias)) {
-    return { ok: false, reason: 'organization alias is not a tenant id' };
-  }
-
-  const organization = organizations[alias];
-
-  if (!isPlainObject(organization)) {
-    return { ok: false, reason: 'organization entry malformed' };
+  if (!tenant.ok) {
+    return tenant;
   }
 
   return {
     ok: true,
-    tenantId: alias,
-    role: mapClientRoles(clientRolesIn(organization, clientId)),
+    tenantId: tenant.tenantId,
+    role: mapClientRoles(clientRolesIn(tenant.organization, clientId)),
   };
 };
