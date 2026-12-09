@@ -166,7 +166,8 @@ export class OidcTokenVerifier {
     }
 
     // A tenant bound to a fixed issuer is served by that issuer only: an
-    // organization alias naming it must not reach it through another one.
+    // organization whose tenant_id names it must not reach it through another
+    // one.
     if (
       binding.mode === 'organization' &&
       this.fixedTenantIds.has(tenantAndRole.tenantId)
