@@ -291,3 +291,76 @@ describe('AvoraProvisioningService provisioning a suspended workspace', () => {
     expect(workspaceService.reactivateWorkspace).not.toHaveBeenCalled();
   });
 });
+
+describe('AvoraProvisioningService protected tenants', () => {
+  const OTHER_TENANT_ID = 'c1b2c3d4-0000-4000-8000-00000000000c';
+  const savedEnv = { ...process.env };
+
+  const bindStaffTenant = (tenantId: string) => {
+    process.env.AVORA_TENANT_BINDINGS = JSON.stringify([
+      {
+        issuer: 'https://auth.example.test/realms/staff',
+        jwks_url: 'https://auth.example.test/realms/staff/certs',
+        mode: 'fixed',
+        tenant_id: tenantId,
+      },
+      {
+        issuer: 'https://auth.example.test/realms/tenants',
+        jwks_url: 'https://auth.example.test/realms/tenants/certs',
+        mode: 'organization',
+      },
+    ]);
+    process.env.AVORA_OIDC_CLIENTS = 'hub';
+  };
+
+  afterEach(() => {
+    process.env = { ...savedEnv };
+  });
+
+  it('refuses to suspend the tenant a fixed binding pins, and changes nothing', async () => {
+    bindStaffTenant(TENANT_ID);
+    const { service, workspaceService, current } = setUp({});
+
+    await expect(
+      service.setSuspension({ tenantId: TENANT_ID, action: 'suspend' }),
+    ).rejects.toEqual(
+      new ConflictException(PROVISIONING_CONFLICT_CODE.PROTECTED),
+    );
+    expect(workspaceService.suspendWorkspace).not.toHaveBeenCalled();
+    expect(current()?.activationStatus).toBe(WorkspaceActivationStatus.ACTIVE);
+  });
+
+  it('still resumes the pinned tenant', async () => {
+    bindStaffTenant(TENANT_ID);
+    const { service } = setUp({
+      activationStatus: WorkspaceActivationStatus.SUSPENDED,
+    });
+
+    await expect(
+      service.setSuspension({ tenantId: TENANT_ID, action: 'resume' }),
+    ).resolves.toMatchObject({ status: WorkspaceActivationStatus.ACTIVE });
+  });
+
+  it('suspends every other tenant, organization bindings protecting none', async () => {
+    bindStaffTenant(OTHER_TENANT_ID);
+    const { service, workspaceService } = setUp({});
+
+    await expect(
+      service.setSuspension({ tenantId: TENANT_ID, action: 'suspend' }),
+    ).resolves.toMatchObject({ status: WorkspaceActivationStatus.SUSPENDED });
+    expect(workspaceService.suspendWorkspace).toHaveBeenCalledWith(
+      WORKSPACE_ID,
+    );
+  });
+
+  it('protects nothing without bindings', async () => {
+    delete process.env.AVORA_TENANT_BINDINGS;
+    delete process.env.AVORA_OIDC_CLIENTS;
+    delete process.env.AVORA_OIDC_AUDIENCE;
+    const { service } = setUp({});
+
+    await expect(
+      service.setSuspension({ tenantId: TENANT_ID, action: 'suspend' }),
+    ).resolves.toMatchObject({ status: WorkspaceActivationStatus.SUSPENDED });
+  });
+});

@@ -13,6 +13,7 @@ import { WorkspaceActivationStatus } from 'twenty-shared/workspace';
 import { type DataSource, type QueryRunner, Repository } from 'typeorm';
 import { v4 } from 'uuid';
 
+import { parseOidcBearerConfig } from 'src/engine/avora/identity/oidc-bearer.config';
 import { CoreEntityCacheService } from 'src/engine/core-entity-cache/services/core-entity-cache.service';
 import { ApplicationService } from 'src/engine/core-modules/application/application.service';
 import { UserWorkspaceService } from 'src/engine/core-modules/user-workspace/user-workspace.service';
@@ -41,13 +42,29 @@ export type ProvisionedTenant = TenantStatus & { created: boolean };
 export type SuspensionAction = 'suspend' | 'resume';
 
 // The 409 answers' codes, carried in the error message as the endpoint's
-// other errors carry theirs. The lifecycle retries only BUSY; the others
-// mean there is nothing to suspend or resume.
+// other errors carry theirs. The lifecycle retries only BUSY; DELETED and
+// NOT_PROVISIONED mean there is nothing to suspend or resume. PROTECTED is
+// never retried and needs a person: the call named a tenant that must not
+// be suspended.
 export const PROVISIONING_CONFLICT_CODE = {
   BUSY: 'busy',
   DELETED: 'deleted',
   NOT_PROVISIONED: 'not_provisioned',
+  PROTECTED: 'protected',
 } as const;
+
+// A tenant pinned by a `fixed` binding is the operator's own: its people
+// sign in through that binding, so suspending it would lock out the staff
+// who run every other tenant. The same environment the identity module
+// validates at boot, so a malformed value has already stopped the server.
+const readProtectedTenantIds = (
+  env: Record<string, string | undefined>,
+): ReadonlySet<string> =>
+  new Set(
+    parseOidcBearerConfig(env).bindings.flatMap((binding) =>
+      binding.mode === 'fixed' ? [binding.tenantId] : [],
+    ),
+  );
 
 // Each action moves only between these two states; any other state is
 // reported back unchanged when it is already the target.
@@ -73,6 +90,7 @@ const subdomainFor = (tenantId: string) =>
 @Injectable()
 export class AvoraProvisioningService {
   private readonly logger = new Logger(AvoraProvisioningService.name);
+  private readonly protectedTenantIds = readProtectedTenantIds(process.env);
 
   constructor(
     @InjectRepository(WorkspaceEntity)
@@ -118,6 +136,12 @@ export class AvoraProvisioningService {
     tenantId: string;
     action: SuspensionAction;
   }): Promise<TenantStatus> {
+    if (action === 'suspend' && this.protectedTenantIds.has(tenantId)) {
+      this.logger.warn(`Refused to suspend protected tenant ${tenantId}`);
+
+      throw new ConflictException(PROVISIONING_CONFLICT_CODE.PROTECTED);
+    }
+
     return this.withTenantLock(tenantId, async () => {
       const workspace = await this.workspaceRepository.findOne({
         where: { tenantId },
