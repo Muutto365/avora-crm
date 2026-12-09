@@ -48,8 +48,12 @@ Directories:
   `{tenant_id, workspace_id, status}`; an unknown tenant is 404
   `not_found`. A 409 carries a code in `message`, as the other errors do:
   `busy` (another call for the same tenant holds it; retry), `deleted`
-  (the workspace was deleted) or `not_provisioned` (its provisioning has
-  not finished, so there is nothing to suspend or resume). They set upstream's own workspace state, `activationStatus`
+  (the workspace was deleted), `not_provisioned` (its provisioning has
+  not finished, so there is nothing to suspend or resume) or, on suspend
+  only, `protected`: the tenant is one a `fixed` binding in
+  `AVORA_TENANT_BINDINGS` pins, the operator's own, and is never suspended
+  through this endpoint (not retried; a person looks at it). Resume and
+  `PUT` still work for it. They set upstream's own workspace state, `activationStatus`
   `SUSPENDED` and back to `ACTIVE`, through upstream's suspend and
   reactivate operations; no column is added. Suspending a suspended
   workspace, or resuming an active one, answers its current state. A
