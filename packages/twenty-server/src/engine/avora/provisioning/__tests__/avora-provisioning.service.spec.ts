@@ -226,6 +226,7 @@ describe('AvoraProvisioningService provisioning conflicts', () => {
       BUSY: 'busy',
       DELETED: 'deleted',
       NOT_PROVISIONED: 'not_provisioned',
+      PROTECTED: 'protected',
     });
 
     const { service, lockHeld } = setUp({});
