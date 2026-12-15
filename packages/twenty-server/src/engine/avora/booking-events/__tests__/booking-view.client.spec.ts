@@ -1,0 +1,164 @@
+import {
+  allowedAdminUrl,
+  BookingViewClient,
+  BookingViewConfigError,
+  bookingViewUrl,
+  parseBookingView,
+  parseBookingViewClients,
+  type BookingViewTenantConfig,
+} from 'src/engine/avora/booking-events/booking-view.client';
+
+const TENANT = '1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
+const REFERENCE = `booking:${TENANT}:booking/moving/22222222-2222-2222-2222-222222222222`;
+
+const config: BookingViewTenantConfig = {
+  tenantId: TENANT,
+  viewUrl: 'https://booking.example.test/api/internal/v1/crm/bookings',
+  tokenUrl: 'https://id.example.test/token',
+  clientId: 'crm',
+  clientSecretFile: '/run/secrets/crm',
+  adminHosts: ['admin.example.test'],
+};
+
+const viewBody = (overrides: Record<string, unknown> = {}) => ({
+  booking: REFERENCE,
+  module: 'moving',
+  status: 'confirmed',
+  contact: { name: 'Testi', email: 'testi@example.test', phone: null, phone_as_typed: null },
+  move_date: '2027-03-01',
+  admin_url: 'https://admin.example.test/bookings/1?vertical=garbage',
+  ux_session: 'analytics:x:session/1',
+  ...overrides,
+});
+
+const jsonResponse = (status: number, body: unknown) =>
+  new Response(typeof body === 'string' ? body : JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+const makeClient = (viewResponse: () => Response) => {
+  const calls: string[] = [];
+  const fetchFunction = jest.fn(async (url: string | URL | Request) => {
+    const target = String(url);
+
+    calls.push(target);
+
+    return target === config.tokenUrl
+      ? jsonResponse(200, { access_token: 'access', expires_in: 300 })
+      : viewResponse();
+  }) as unknown as typeof fetch;
+  const client = new BookingViewClient(config, fetchFunction, () => 1_800_000_000_000, () => 'secret');
+
+  return { client, calls };
+};
+
+describe('BookingViewClient', () => {
+  it('builds the URL from the module and an encoded id, and drops what the CRM must not keep', async () => {
+    const { client, calls } = makeClient(() => jsonResponse(200, viewBody()));
+
+    const result = await client.read('moving', '22222222-2222-2222-2222-222222222222');
+
+    expect(calls[1]).toBe(
+      'https://booking.example.test/api/internal/v1/crm/bookings/moving/22222222-2222-2222-2222-222222222222',
+    );
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.view.admin_url).toBe('https://admin.example.test/bookings/1?vertical=garbage');
+      expect(result.view).not.toHaveProperty('ux_session');
+    }
+
+    expect(bookingViewUrl(config.viewUrl, 'removal', 'a/b')).toBe(`${config.viewUrl}/removal/a%2Fb`);
+  });
+
+  it('treats 404 as final and other failures as retryable', async () => {
+    expect(await makeClient(() => jsonResponse(404, {})).client.read('moving', '1')).toEqual({
+      ok: false,
+      retryable: false,
+      code: 'booking_not_found',
+      reason: 'view answered 404',
+    });
+    expect(await makeClient(() => jsonResponse(503, {})).client.read('moving', '1')).toMatchObject({
+      ok: false,
+      retryable: true,
+    });
+    expect(await makeClient(() => jsonResponse(401, {})).client.read('moving', '1')).toMatchObject({
+      ok: false,
+      retryable: true,
+    });
+  });
+
+  it('treats a body that is not JSON, or an invalid move date, as final', async () => {
+    expect(await makeClient(() => jsonResponse(200, '<html>')).client.read('moving', '1')).toMatchObject({
+      ok: false,
+      retryable: false,
+      code: 'view_malformed',
+    });
+    expect(
+      await makeClient(() => jsonResponse(200, viewBody({ move_date: 'next week' }))).client.read('moving', '1'),
+    ).toMatchObject({ ok: false, retryable: false, code: 'view_malformed' });
+  });
+
+  it('reuses its token until it nears expiry', async () => {
+    const { client, calls } = makeClient(() => jsonResponse(200, viewBody()));
+
+    await client.read('moving', '1');
+    await client.read('moving', '2');
+
+    expect(calls.filter((url) => url === config.tokenUrl)).toHaveLength(1);
+  });
+});
+
+describe('admin links', () => {
+  it('keeps only https links on an allowed host without credentials or other parameters', () => {
+    const hosts = ['admin.example.test'];
+
+    expect(allowedAdminUrl('https://admin.example.test/b/1', hosts)).toBe('https://admin.example.test/b/1');
+    expect(allowedAdminUrl('http://admin.example.test/b/1', hosts)).toBeNull();
+    expect(allowedAdminUrl('https://evil.example/b/1', hosts)).toBeNull();
+    expect(allowedAdminUrl('https://user:pass@admin.example.test/b/1', hosts)).toBeNull();
+    expect(allowedAdminUrl('https://admin.example.test/b/1?token=abc', hosts)).toBeNull();
+    expect(allowedAdminUrl('https://admin.example.test/b/1#t=abc', hosts)).toBeNull();
+    expect(allowedAdminUrl('not a url', hosts)).toBeNull();
+  });
+});
+
+describe('parseBookingView', () => {
+  it('refuses another module and accepts a missing date', () => {
+    expect(parseBookingView(viewBody({ module: 'garbage' }))).toBeUndefined();
+    expect(parseBookingView(viewBody({ move_date: null }))?.move_date).toBeNull();
+  });
+});
+
+describe('parseBookingViewClients', () => {
+  const entry = {
+    tenant_id: TENANT,
+    view_url: config.viewUrl,
+    token_url: config.tokenUrl,
+    client_id: 'crm',
+    client_secret_file: '/run/secrets/crm',
+    admin_hosts: ['Admin.Example.Test'],
+  };
+
+  it('reads one entry per tenant', () => {
+    const configs = parseBookingViewClients({ AVORA_BOOKING_VIEW_CLIENTS: JSON.stringify([entry]) });
+
+    expect(configs.get(TENANT)).toEqual({ ...config, adminHosts: ['admin.example.test'] });
+    expect(parseBookingViewClients({}).size).toBe(0);
+  });
+
+  it('refuses a malformed setting', () => {
+    for (const value of [
+      'not json',
+      JSON.stringify({}),
+      JSON.stringify([{ ...entry, tenant_id: 'tenant-zero' }]),
+      JSON.stringify([{ ...entry, view_url: 'http://booking.example.test' }]),
+      JSON.stringify([entry, entry]),
+    ]) {
+      expect(() => parseBookingViewClients({ AVORA_BOOKING_VIEW_CLIENTS: value })).toThrow(
+        BookingViewConfigError,
+      );
+    }
+  });
+});

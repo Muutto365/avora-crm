@@ -5,7 +5,19 @@ import { v5 } from 'uuid';
 // Contact details and the sales summary are read from the booking service
 // afterwards, with this server's own token (booking-view.client.ts).
 
-export const BOOKING_EVENT_TYPE_PREFIX = 'fi.muutto365.booking.booking.';
+export const DEFAULT_BOOKING_EVENT_TYPE_PREFIX = 'fi.muutto365.booking.booking.';
+
+// The producer's type namespace is configurable, so another operator's
+// booking service can publish under its own.
+export const readBookingEventTypePrefix = (
+  env: Record<string, string | undefined>,
+): string => {
+  const configured = env.AVORA_BOOKING_EVENT_TYPE_PREFIX?.trim();
+
+  return configured !== undefined && /^[a-z0-9_.-]+\.$/.test(configured)
+    ? configured
+    : DEFAULT_BOOKING_EVENT_TYPE_PREFIX;
+};
 export const BOOKING_EVENT_SOURCE = '/booking';
 export const MAXIMUM_EVENT_BYTES = 64 * 1024;
 
@@ -51,7 +63,7 @@ export type ParsedEvent =
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const BOOKING_REFERENCE_PATTERN =
-  /^booking:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):booking\/(moving|removal)\/([^\s@/]{1,200})$/;
+  /^booking:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):booking\/(moving|removal)\/([A-Za-z0-9][A-Za-z0-9._-]{0,199})$/;
 const ACTOR_PATTERN = /^(human|agent|system):[A-Za-z0-9._/-]{1,200}$/;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -84,7 +96,10 @@ const isBookingEventName = (value: string): value is BookingEventName =>
 // Checks the envelope and reads the booking part. An event of another
 // source or type is ignored (accepted and dropped), so a producer can send
 // this server more than it acts on; a malformed one is refused.
-export const parseBookingEvent = (document: unknown): ParsedEvent => {
+export const parseBookingEvent = (
+  document: unknown,
+  typePrefix: string = DEFAULT_BOOKING_EVENT_TYPE_PREFIX,
+): ParsedEvent => {
   if (!isRecord(document)) {
     return { kind: 'invalid', reason: 'not a JSON object' };
   }
@@ -105,12 +120,12 @@ export const parseBookingEvent = (document: unknown): ParsedEvent => {
 
   if (
     source !== BOOKING_EVENT_SOURCE ||
-    !type.startsWith(BOOKING_EVENT_TYPE_PREFIX)
+    !type.startsWith(typePrefix)
   ) {
     return { kind: 'ignored', reason: 'not a booking event' };
   }
 
-  const name = type.slice(BOOKING_EVENT_TYPE_PREFIX.length);
+  const name = type.slice(typePrefix.length);
 
   if (!isBookingEventName(name)) {
     return { kind: 'ignored', reason: 'booking event this server does not act on' };
@@ -158,20 +173,27 @@ export const stableId = (name: string): string =>
 export const opportunityIdForBooking = (reference: string): string =>
   stableId(reference);
 
-// Stage values of the business-to-consumer pipeline. `undefined` keeps the
-// opportunity's current stage.
-export const STAGE_FOR_EVENT: Record<BookingEventName, string | undefined> = {
+// Stage values of the business-to-consumer pipeline, from the booking's
+// status as the booking service reports it when the event is processed, not
+// from the event's name: a late or repeated event then cannot move the
+// opportunity back (a late `reserved` after `created`, a late `created`
+// after `cancelled`). An unknown status keeps the current stage.
+const STAGE_FOR_STATUS: Record<string, string> = {
   reserved: 'QUOTE_SENT',
-  review_requested: 'MANUAL_REVIEW',
-  call_requested: 'FOLLOW_UP',
-  created: 'CUSTOMER',
+  pending_review: 'MANUAL_REVIEW',
+  pending: 'CUSTOMER',
   confirmed: 'CUSTOMER',
-  rescheduled: undefined,
-  completed: undefined,
+  in_progress: 'CUSTOMER',
+  completed: 'CUSTOMER',
   cancelled: 'FOLLOW_UP',
   no_show: 'LOST',
   dropped: 'LOST',
 };
+
+export const stageForStatus = (status: string | null): string | undefined =>
+  status !== null && Object.prototype.hasOwnProperty.call(STAGE_FOR_STATUS, status)
+    ? STAGE_FOR_STATUS[status]
+    : undefined;
 
 export const NOTE_TITLE_FOR_EVENT: Record<BookingEventName, string> = {
   reserved: 'Booking saved for later',

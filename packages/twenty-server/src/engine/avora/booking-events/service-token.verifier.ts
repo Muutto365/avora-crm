@@ -15,7 +15,8 @@ import { OIDC_ALLOWED_ALGORITHMS } from 'src/engine/avora/identity/oidc-token-ve
 // a person. A service account is recognised by both of the identity
 // provider's marks naming the token's client (`azp`): the `client_id` claim
 // equals it and `preferred_username` is `service-account-<azp>`. A token
-// with one mark only, or marks naming another client, is refused.
+// with one mark only, or marks naming another client, is refused, and so
+// is a delegated token (one with an `act` claim).
 //
 // The tenant is the binding's: only a `fixed` binding (one issuer, one
 // tenant) serves services today, because a service account carries no
@@ -135,6 +136,12 @@ export class ServiceTokenVerifier {
 
     if (claims.typ !== 'Bearer') {
       return { ok: false, reason: 'not an access token' };
+    }
+
+    // A token carrying `act` acts for someone else (token exchange, a run
+    // token): it is not the service calling as itself.
+    if (claims.act !== undefined) {
+      return { ok: false, reason: 'delegated token' };
     }
 
     const client = serviceClientFromClaims(claims);

@@ -111,6 +111,12 @@ describe('ServiceTokenVerifier', () => {
     }
   });
 
+  it('refuses a delegated token (an act claim), even of a listed service', async () => {
+    expect(
+      await verifier.verify(sign(serviceClaims({ act: { sub: 'someone-else' } }))),
+    ).toEqual({ ok: false, reason: 'delegated token' });
+  });
+
   it('refuses a service that is not listed', async () => {
     const claims = serviceClaims({
       azp: 'other',

@@ -5,10 +5,11 @@ import {
   opportunityName,
   parseBookingEvent,
   parseBookingReference,
-  STAGE_FOR_EVENT,
+  readBookingEventTypePrefix,
+  stageForStatus,
 } from 'src/engine/avora/booking-events/booking-event.util';
 
-const TENANT = '6f6e0995-6be4-4f29-baa6-10dd3010f867';
+const TENANT = '1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
 const BOOKING = `booking:${TENANT}:booking/moving/22222222-2222-2222-2222-222222222222`;
 
 const event = (overrides: Record<string, unknown> = {}) => ({
@@ -68,6 +69,9 @@ describe('parseBookingEvent', () => {
       { subject: `booking:${TENANT}:agreement/1` },
       { subject: `booking:${TENANT}:booking/garbage/1` },
       { subject: `booking:${TENANT}:booking/moving/a@b` },
+      { subject: `booking:${TENANT}:booking/moving/.` },
+      { subject: `booking:${TENANT}:booking/moving/..` },
+      { subject: `booking:${TENANT}:booking/moving/a/b` },
       { data: { booking: 'booking:x' } },
       { data: { booking: BOOKING, occurred_at: 'soon', actor: 'system:booking' } },
       { data: { booking: BOOKING, occurred_at: '2026-12-15T10:29:58Z', actor: 'me' } },
@@ -98,15 +102,23 @@ describe('the opportunity of a booking', () => {
     );
   });
 
-  it('maps every event to a stage or none, and a note title', () => {
+  it('has a note title for every event', () => {
     for (const name of BOOKING_EVENT_NAMES) {
-      expect(name in STAGE_FOR_EVENT).toBe(true);
       expect(NOTE_TITLE_FOR_EVENT[name].length).toBeGreaterThan(0);
     }
-    expect(STAGE_FOR_EVENT.created).toBe('CUSTOMER');
-    expect(STAGE_FOR_EVENT.review_requested).toBe('MANUAL_REVIEW');
-    expect(STAGE_FOR_EVENT.no_show).toBe('LOST');
-    expect(STAGE_FOR_EVENT.rescheduled).toBeUndefined();
+  });
+
+  it("takes its stage from the booking's status, not from the event", () => {
+    expect(stageForStatus('reserved')).toBe('QUOTE_SENT');
+    expect(stageForStatus('pending_review')).toBe('MANUAL_REVIEW');
+    expect(stageForStatus('confirmed')).toBe('CUSTOMER');
+    expect(stageForStatus('completed')).toBe('CUSTOMER');
+    expect(stageForStatus('cancelled')).toBe('FOLLOW_UP');
+    expect(stageForStatus('no_show')).toBe('LOST');
+    expect(stageForStatus('dropped')).toBe('LOST');
+    expect(stageForStatus('something_new')).toBeUndefined();
+    expect(stageForStatus('toString')).toBeUndefined();
+    expect(stageForStatus(null)).toBeUndefined();
   });
 
   it('is named by module, date and customer', () => {
@@ -114,5 +126,26 @@ describe('the opportunity of a booking', () => {
       'Moving – 2027-03-01 – Testi Asiakas',
     );
     expect(opportunityName('removal', null, null)).toBe('Removal');
+  });
+});
+
+describe('the event type prefix', () => {
+  it('defaults to the booking service namespace and can be configured', () => {
+    expect(readBookingEventTypePrefix({})).toBe('fi.muutto365.booking.booking.');
+    expect(
+      readBookingEventTypePrefix({ AVORA_BOOKING_EVENT_TYPE_PREFIX: 'com.example.booking.booking.' }),
+    ).toBe('com.example.booking.booking.');
+    // Without the trailing dot it is not a prefix, so the default stays.
+    expect(readBookingEventTypePrefix({ AVORA_BOOKING_EVENT_TYPE_PREFIX: 'com.example' })).toBe(
+      'fi.muutto365.booking.booking.',
+    );
+  });
+
+  it('reads events under a configured prefix', () => {
+    expect(
+      parseBookingEvent(event({ type: 'com.example.booking.booking.created' }), 'com.example.booking.booking.')
+        .kind,
+    ).toBe('booking');
+    expect(parseBookingEvent(event(), 'com.example.booking.booking.').kind).toBe('ignored');
   });
 });

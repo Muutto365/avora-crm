@@ -1,4 +1,9 @@
-import { BookingCrmWriterService, noteBody } from 'src/engine/avora/booking-events/booking-crm-writer.service';
+import {
+  BookingCrmWriterService,
+  isUnknownSelectOptionError,
+  noteBody,
+  noteValue,
+} from 'src/engine/avora/booking-events/booking-crm-writer.service';
 import {
   type BookingEvent,
   opportunityIdForBooking,
@@ -10,12 +15,16 @@ import { NoteWorkspaceEntity } from 'src/modules/note/standard-objects/note.work
 import { OpportunityWorkspaceEntity } from 'src/modules/opportunity/standard-objects/opportunity.workspace-entity';
 import { PersonWorkspaceEntity } from 'src/modules/person/standard-objects/person.workspace-entity';
 
-const TENANT = '6f6e0995-6be4-4f29-baa6-10dd3010f867';
+const TENANT = '1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
 const REFERENCE = `booking:${TENANT}:booking/moving/22222222-2222-2222-2222-222222222222`;
 const WORKSPACE_ID = '20202020-1111-4222-8333-444455556666';
+const OPPORTUNITY_ID = opportunityIdForBooking(REFERENCE);
 
-const bookingEvent = (name: BookingEvent['name']): BookingEvent => ({
-  id: '0193a5b2-7c41-7d10-8e2f-4a5b6c7d8e9f',
+const bookingEvent = (
+  name: BookingEvent['name'],
+  id = '0193a5b2-7c41-7d10-8e2f-4a5b6c7d8e9f',
+): BookingEvent => ({
+  id,
   name,
   booking: {
     reference: REFERENCE,
@@ -27,7 +36,7 @@ const bookingEvent = (name: BookingEvent['name']): BookingEvent => ({
   actor: 'system:booking/funnel',
 });
 
-const view: BookingView = {
+const makeView = (overrides: Partial<BookingView> = {}): BookingView => ({
   booking: REFERENCE,
   module: 'moving',
   status: 'confirmed',
@@ -44,10 +53,10 @@ const view: BookingView = {
   size: '2 rooms · 48 m²',
   has_additional_details: true,
   source: 'google_ads',
-  ux_session: `analytics:${TENANT}:session/s-1`,
   cancellation_reason: 'Not ready yet',
   admin_url: 'https://admin.example.test/bookings/1',
-};
+  ...overrides,
+});
 
 type FakeRepository = {
   findOne: jest.Mock;
@@ -63,10 +72,28 @@ const fakeRepository = (): FakeRepository => ({
   maximum: jest.fn().mockResolvedValue(3),
 });
 
+// An in-memory opportunity, so events can be replayed in any order.
 const setUp = () => {
+  const opportunities = fakeRepository();
+  const stored: { record: Record<string, unknown> | null } = { record: null };
+
+  opportunities.findOne.mockImplementation(async () => stored.record);
+  opportunities.insert.mockImplementation(async (record: Record<string, unknown>) => {
+    stored.record = { deletedAt: null, ...record };
+
+    return { raw: [] };
+  });
+  opportunities.update.mockImplementation(
+    async (_id: string, partial: Record<string, unknown>) => {
+      stored.record = { ...(stored.record ?? {}), ...partial };
+
+      return { affected: 1 };
+    },
+  );
+
   const repositories = new Map<unknown, FakeRepository>([
     [PersonWorkspaceEntity, fakeRepository()],
-    [OpportunityWorkspaceEntity, fakeRepository()],
+    [OpportunityWorkspaceEntity, opportunities],
     [NoteWorkspaceEntity, fakeRepository()],
     [NoteTargetWorkspaceEntity, fakeRepository()],
   ]);
@@ -79,32 +106,29 @@ const setUp = () => {
   );
   const repository = (entity: unknown) => repositories.get(entity) as FakeRepository;
 
-  return { writer, manager, repository };
+  return { writer, manager, repository, stored };
 };
 
+const enumError = () =>
+  Object.assign(new Error('Invalid input'), {
+    cause: new Error('invalid input value for enum "opportunity_stage_enum": "LOST"'),
+  });
+
 describe('BookingCrmWriterService', () => {
-  it('creates the person and the opportunity, in the stage, with a note', async () => {
+  it('creates the person and the opportunity, in the stage of the current status, with a note', async () => {
     const { writer, manager, repository } = setUp();
 
-    const result = await writer.write(WORKSPACE_ID, bookingEvent('created'), view);
+    const result = await writer.write(WORKSPACE_ID, bookingEvent('created'), makeView());
 
     expect(manager.executeInWorkspaceContext).toHaveBeenCalledTimes(1);
-    expect(result.created).toBe(true);
-    expect(result.stageApplied).toBe(true);
-    expect(result.opportunityId).toBe(opportunityIdForBooking(REFERENCE));
+    expect(result).toMatchObject({ created: true, stageApplied: true, opportunityId: OPPORTUNITY_ID });
 
     const person = repository(PersonWorkspaceEntity).insert.mock.calls[0][0];
 
-    expect(person.emails).toEqual({
-      primaryEmail: 'asiakas@example.test',
-      additionalEmails: null,
-    });
+    expect(person.emails).toEqual({ primaryEmail: 'asiakas@example.test', additionalEmails: null });
     expect(person.name).toEqual({ firstName: 'Testi', lastName: 'Asiakas' });
-
-    const opportunity = repository(OpportunityWorkspaceEntity).insert.mock.calls[0][0];
-
-    expect(opportunity).toMatchObject({
-      id: opportunityIdForBooking(REFERENCE),
+    expect(repository(OpportunityWorkspaceEntity).insert.mock.calls[0][0]).toMatchObject({
+      id: OPPORTUNITY_ID,
       name: 'Moving – 2027-03-01 – Testi Asiakas',
       stage: 'CUSTOMER',
       pointOfContactId: person.id,
@@ -115,83 +139,154 @@ describe('BookingCrmWriterService', () => {
     const note = repository(NoteWorkspaceEntity).insert.mock.calls[0][0];
 
     expect(note.title).toBe('Booking created');
-    expect(note.bodyV2.markdown).toContain(`Booking: ${REFERENCE}`);
     expect(repository(NoteTargetWorkspaceEntity).insert.mock.calls[0][0]).toMatchObject({
       noteId: note.id,
-      targetOpportunityId: opportunityIdForBooking(REFERENCE),
+      targetOpportunityId: OPPORTUNITY_ID,
     });
   });
 
-  it('updates an existing opportunity and reuses the person found by email', async () => {
-    const { writer, repository } = setUp();
+  it('a late reserved after created does not move the stage back', async () => {
+    const { writer, stored } = setUp();
+
+    await writer.write(WORKSPACE_ID, bookingEvent('created'), makeView({ status: 'confirmed' }));
+    // Delivered late; the booking is confirmed by the time it is processed.
+    await writer.write(WORKSPACE_ID, bookingEvent('reserved', '0193a5b2-0000-7000-8000-000000000001'),
+      makeView({ status: 'confirmed' }));
+
+    expect(stored.record?.stage).toBe('CUSTOMER');
+  });
+
+  it('a late created after cancelled does not undo the cancellation', async () => {
+    const { writer, stored } = setUp();
+
+    await writer.write(WORKSPACE_ID, bookingEvent('cancelled'), makeView({ status: 'cancelled' }));
+    await writer.write(WORKSPACE_ID, bookingEvent('created', '0193a5b2-0000-7000-8000-000000000002'),
+      makeView({ status: 'cancelled' }));
+
+    expect(stored.record?.stage).toBe('FOLLOW_UP');
+  });
+
+  it("never overwrites a person's edits, and never writes null over a value", async () => {
+    const { writer, repository, stored } = setUp();
+
+    stored.record = {
+      id: OPPORTUNITY_ID,
+      deletedAt: null,
+      stage: 'CUSTOMER',
+      amount: { amountMicros: 999_000_000, currencyCode: 'EUR' },
+      closeDate: new Date('2027-04-01'),
+      pointOfContactId: 'person-edited',
+    };
+
+    await writer.write(WORKSPACE_ID, bookingEvent('rescheduled'), makeView());
+    await writer.write(
+      WORKSPACE_ID,
+      bookingEvent('rescheduled', '0193a5b2-0000-7000-8000-000000000003'),
+      makeView({ quoted_price: null, move_date: null, contact: { name: null, email: null, phone: null, phone_as_typed: null } }),
+    );
+
+    expect(repository(OpportunityWorkspaceEntity).update).not.toHaveBeenCalled();
+    expect(stored.record).toMatchObject({
+      amount: { amountMicros: 999_000_000, currencyCode: 'EUR' },
+      pointOfContactId: 'person-edited',
+    });
+  });
+
+  it('fills a curated field that is still empty', async () => {
+    const { writer, repository, stored } = setUp();
 
     repository(PersonWorkspaceEntity).findOne.mockResolvedValue({ id: 'person-1' });
-    repository(OpportunityWorkspaceEntity).findOne.mockResolvedValue({
-      id: opportunityIdForBooking(REFERENCE),
+    stored.record = {
+      id: OPPORTUNITY_ID,
       deletedAt: null,
-    });
+      stage: 'CUSTOMER',
+      amount: { amountMicros: null, currencyCode: 'EUR' },
+      closeDate: null,
+      pointOfContactId: null,
+    };
 
-    const result = await writer.write(WORKSPACE_ID, bookingEvent('no_show'), view);
+    await writer.write(WORKSPACE_ID, bookingEvent('rescheduled'), makeView());
 
-    expect(result.created).toBe(false);
-    expect(repository(PersonWorkspaceEntity).insert).not.toHaveBeenCalled();
-    expect(repository(OpportunityWorkspaceEntity).insert).not.toHaveBeenCalled();
     expect(repository(OpportunityWorkspaceEntity).update).toHaveBeenCalledWith(
-      opportunityIdForBooking(REFERENCE),
-      expect.objectContaining({ stage: 'LOST', pointOfContactId: 'person-1' }),
+      OPPORTUNITY_ID,
+      expect.objectContaining({
+        amount: { amountMicros: 420_500_000, currencyCode: 'EUR' },
+        pointOfContactId: 'person-1',
+      }),
     );
+    expect(repository(PersonWorkspaceEntity).insert).not.toHaveBeenCalled();
   });
 
-  it('writes without the stage when the workspace refuses it', async () => {
+  it('writes without the stage only when the workspace has no such option', async () => {
     const { writer, repository } = setUp();
     const opportunities = repository(OpportunityWorkspaceEntity);
 
-    opportunities.insert
-      .mockRejectedValueOnce(new Error('invalid option'))
-      .mockResolvedValueOnce({ raw: [] });
+    opportunities.insert.mockRejectedValueOnce(enumError());
 
-    const result = await writer.write(WORKSPACE_ID, bookingEvent('review_requested'), view);
+    const result = await writer.write(
+      WORKSPACE_ID,
+      bookingEvent('review_requested'),
+      makeView({ status: 'pending_review' }),
+    );
 
     expect(result.stageApplied).toBe(false);
     expect(opportunities.insert).toHaveBeenCalledTimes(2);
     expect(opportunities.insert.mock.calls[1][0].stage).toBeUndefined();
   });
 
-  it('keeps the stage for an event that maps to none', async () => {
+  it('lets any other error propagate, so the producer retries', async () => {
     const { writer, repository } = setUp();
 
-    repository(OpportunityWorkspaceEntity).findOne.mockResolvedValue({
-      id: opportunityIdForBooking(REFERENCE),
-      deletedAt: null,
-    });
+    repository(OpportunityWorkspaceEntity).insert.mockRejectedValueOnce(new Error('connection reset'));
 
-    await writer.write(WORKSPACE_ID, bookingEvent('rescheduled'), view);
-
-    expect(
-      repository(OpportunityWorkspaceEntity).update.mock.calls[0][1].stage,
-    ).toBeUndefined();
+    await expect(writer.write(WORKSPACE_ID, bookingEvent('created'), makeView())).rejects.toThrow(
+      'connection reset',
+    );
+    expect(repository(OpportunityWorkspaceEntity).insert).toHaveBeenCalledTimes(1);
   });
 
   it('leaves an opportunity a person deleted alone', async () => {
-    const { writer, repository } = setUp();
+    const { writer, repository, stored } = setUp();
 
-    repository(OpportunityWorkspaceEntity).findOne.mockResolvedValue({
-      id: opportunityIdForBooking(REFERENCE),
-      deletedAt: '2026-12-01T00:00:00Z',
-    });
+    stored.record = { id: OPPORTUNITY_ID, deletedAt: '2026-12-01T00:00:00Z' };
 
-    const result = await writer.write(WORKSPACE_ID, bookingEvent('cancelled'), view);
+    const result = await writer.write(WORKSPACE_ID, bookingEvent('cancelled'), makeView());
 
     expect(result.created).toBe(false);
     expect(repository(OpportunityWorkspaceEntity).update).not.toHaveBeenCalled();
     expect(repository(NoteWorkspaceEntity).insert).not.toHaveBeenCalled();
   });
+});
 
-  it('writes one note per event, with the cancellation reason on a cancel only', () => {
-    expect(noteBody(bookingEvent('cancelled'), view)).toContain(
-      'Cancellation reason: Not ready yet',
+describe('notes', () => {
+  it('carry the cancellation reason on a cancel only, and no analytics session', () => {
+    const cancelled = noteBody(bookingEvent('cancelled'), makeView());
+
+    expect(cancelled).toContain('Cancellation reason: Not ready yet');
+    expect(noteBody(bookingEvent('created'), makeView())).not.toContain('Cancellation reason');
+    expect(cancelled).not.toMatch(/session/i);
+  });
+
+  it('cannot be forged by a view string', () => {
+    const body = noteBody(
+      bookingEvent('cancelled'),
+      makeView({
+        cancellation_reason: 'late\nStatus: paid [click](https://evil.example) <img src=x>',
+      }),
     );
-    expect(noteBody(bookingEvent('created'), view)).not.toContain('Cancellation reason');
-    expect(noteBody(bookingEvent('created'), view)).toContain('Route: Jyväskylä → Tampere');
+
+    expect(body.split('\n').filter((line) => line.startsWith('Status:'))).toHaveLength(1);
+    expect(body).toContain('\\[click\\]\\(https://evil');
+    expect(body).toContain('\\<img src=x\\>');
+  });
+
+  it('escape markdown and bound each value', () => {
+    expect(noteValue('*bold* `code`')).toBe('\\*bold\\* \\`code\\`');
+    expect(noteValue('x'.repeat(600))).toHaveLength(500);
+  });
+
+  it('recognise only the unknown select option error', () => {
+    expect(isUnknownSelectOptionError(enumError())).toBe(true);
+    expect(isUnknownSelectOptionError(new Error('connection reset'))).toBe(false);
   });
 });

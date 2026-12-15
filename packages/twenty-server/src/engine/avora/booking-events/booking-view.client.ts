@@ -1,10 +1,14 @@
 import { readFileSync } from 'fs';
 
-import { type BookingModule } from 'src/engine/avora/booking-events/booking-event.util';
+import {
+  type BookingModule,
+  isUuid,
+} from 'src/engine/avora/booking-events/booking-event.util';
 
 // The booking service's view of one booking, read with this server's own
 // client-credentials token from the identity provider. The booking service
-// answers only service accounts it lists, and only for the token's tenant.
+// answers only service accounts it lists, and only for the token's tenant,
+// so each tenant has its own credentials (AVORA_BOOKING_VIEW_CLIENTS).
 export type BookingView = {
   booking: string;
   module: BookingModule;
@@ -22,24 +26,32 @@ export type BookingView = {
   size: string | null;
   has_additional_details: boolean | null;
   source: string | null;
-  ux_session: string | null;
   cancellation_reason: string | null;
   admin_url: string | null;
 };
 
+// `code` is the error code the receiver answers with when not retryable.
 export type BookingViewResult =
   | { ok: true; view: BookingView }
-  | { ok: false; retryable: boolean; reason: string };
+  | { ok: false; retryable: true; reason: string }
+  | { ok: false; retryable: false; code: string; reason: string };
 
-export type BookingViewClientConfig = {
+export type BookingViewTenantConfig = {
+  tenantId: string;
   viewUrl: string;
   tokenUrl: string;
   clientId: string;
   clientSecretFile: string;
+  adminHosts: string[];
 };
+
+export class BookingViewConfigError extends Error {}
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const TOKEN_EXPIRY_MARGIN_MS = 30_000;
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+// The only query parameter an admin link may carry.
+const ADMIN_URL_QUERY_KEYS = new Set(['vertical']);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -47,34 +59,149 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const stringOrNull = (value: unknown): string | null =>
   typeof value === 'string' ? value : null;
 
-// Absent settings leave the consumer off: every event is then refused with
-// a retryable error, so nothing is lost while it is being configured.
-export const readBookingViewClientConfig = (
-  env: Record<string, string | undefined>,
-): BookingViewClientConfig | undefined => {
-  const viewUrl = env.AVORA_BOOKING_VIEW_URL?.trim();
-  const tokenUrl = env.AVORA_SERVICE_TOKEN_URL?.trim();
-  const clientId = env.AVORA_SERVICE_CLIENT_ID?.trim();
-  const clientSecretFile = env.AVORA_SERVICE_CLIENT_SECRET_FILE?.trim();
+const requireString = (index: number, entry: Record<string, unknown>, key: string): string => {
+  const value = entry[key];
 
-  if (!viewUrl || !tokenUrl || !clientId || !clientSecretFile) {
-    return undefined;
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new BookingViewConfigError(`AVORA_BOOKING_VIEW_CLIENTS entry ${index}: ${key} is required`);
   }
 
-  return {
-    viewUrl: viewUrl.replace(/\/+$/, ''),
-    tokenUrl,
-    clientId,
-    clientSecretFile,
-  };
+  return value.trim();
 };
 
+const requireHttpsUrl = (index: number, entry: Record<string, unknown>, key: string): string => {
+  const value = requireString(index, entry, key);
+  let url: URL;
+
+  try {
+    url = new URL(value);
+  } catch {
+    throw new BookingViewConfigError(`AVORA_BOOKING_VIEW_CLIENTS entry ${index}: ${key} is not a URL`);
+  }
+
+  const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
+    throw new BookingViewConfigError(`AVORA_BOOKING_VIEW_CLIENTS entry ${index}: ${key} must use https`);
+  }
+
+  return value.replace(/\/+$/, '');
+};
+
+// One entry per tenant whose booking service this server reads:
+// [{"tenant_id", "view_url", "token_url", "client_id", "client_secret_file",
+// "admin_hosts": ["admin.example.com"]}]. Absent: no tenant has credentials.
+// Present but invalid: the server does not start.
+export const parseBookingViewClients = (
+  env: Record<string, string | undefined>,
+): Map<string, BookingViewTenantConfig> => {
+  const raw = env.AVORA_BOOKING_VIEW_CLIENTS?.trim();
+  const configs = new Map<string, BookingViewTenantConfig>();
+
+  if (raw === undefined || raw.length === 0) {
+    return configs;
+  }
+
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new BookingViewConfigError('AVORA_BOOKING_VIEW_CLIENTS is not valid JSON');
+  }
+
+  if (!Array.isArray(parsed)) {
+    throw new BookingViewConfigError('AVORA_BOOKING_VIEW_CLIENTS must be a JSON array');
+  }
+
+  parsed.forEach((entry: unknown, index: number) => {
+    if (!isRecord(entry)) {
+      throw new BookingViewConfigError(`AVORA_BOOKING_VIEW_CLIENTS entry ${index} is not an object`);
+    }
+
+    const tenantId = entry.tenant_id;
+
+    if (!isUuid(tenantId)) {
+      throw new BookingViewConfigError(
+        `AVORA_BOOKING_VIEW_CLIENTS entry ${index}: tenant_id must be a lowercase UUID`,
+      );
+    }
+
+    if (configs.has(tenantId)) {
+      throw new BookingViewConfigError(`AVORA_BOOKING_VIEW_CLIENTS lists tenant ${tenantId} twice`);
+    }
+
+    const adminHosts = Array.isArray(entry.admin_hosts)
+      ? entry.admin_hosts.filter(
+          (host): host is string => typeof host === 'string' && host.length > 0,
+        )
+      : [];
+
+    configs.set(tenantId, {
+      tenantId,
+      viewUrl: requireHttpsUrl(index, entry, 'view_url'),
+      tokenUrl: requireHttpsUrl(index, entry, 'token_url'),
+      clientId: requireString(index, entry, 'client_id'),
+      clientSecretFile: requireString(index, entry, 'client_secret_file'),
+      adminHosts: adminHosts.map((host) => host.toLowerCase()),
+    });
+  });
+
+  return configs;
+};
+
+// An admin link is kept only when it is https, on an allowed host, with no
+// credentials, fragment or query parameter other than ADMIN_URL_QUERY_KEYS,
+// so a link can never carry a token into the CRM.
+export const allowedAdminUrl = (
+  value: string | null,
+  adminHosts: readonly string[],
+): string | null => {
+  if (value === null) {
+    return null;
+  }
+
+  let url: URL;
+
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+
+  if (
+    url.protocol !== 'https:' ||
+    !adminHosts.includes(url.hostname.toLowerCase()) ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.hash !== '' ||
+    [...url.searchParams.keys()].some((key) => !ADMIN_URL_QUERY_KEYS.has(key))
+  ) {
+    return null;
+  }
+
+  return url.toString();
+};
+
+// undefined: the view is malformed.
 export const parseBookingView = (body: unknown): BookingView | undefined => {
   if (!isRecord(body) || typeof body.booking !== 'string') {
     return undefined;
   }
 
   if (body.module !== 'moving' && body.module !== 'removal') {
+    return undefined;
+  }
+
+  const moveDate = body.move_date;
+
+  if (
+    moveDate !== null &&
+    moveDate !== undefined &&
+    (typeof moveDate !== 'string' ||
+      !ISO_DATE_PATTERN.test(moveDate) ||
+      Number.isNaN(Date.parse(moveDate)))
+  ) {
     return undefined;
   }
 
@@ -92,7 +219,7 @@ export const parseBookingView = (body: unknown): BookingView | undefined => {
       phone: stringOrNull(contact.phone),
       phone_as_typed: stringOrNull(contact.phone_as_typed),
     },
-    move_date: stringOrNull(body.move_date),
+    move_date: typeof moveDate === 'string' ? moveDate : null,
     arrival: stringOrNull(body.arrival),
     quoted_price:
       price !== undefined &&
@@ -113,19 +240,26 @@ export const parseBookingView = (body: unknown): BookingView | undefined => {
         ? body.has_additional_details
         : null,
     source: stringOrNull(body.source),
-    ux_session: stringOrNull(body.ux_session),
     cancellation_reason: stringOrNull(body.cancellation_reason),
     admin_url: stringOrNull(body.admin_url),
   };
 };
 
+export const bookingViewUrl = (
+  viewUrl: string,
+  module: BookingModule,
+  bookingId: string,
+): string => `${viewUrl}/${module}/${encodeURIComponent(bookingId)}`;
+
 export class BookingViewClient {
   private token: { value: string; expiresAt: number } | undefined;
 
   constructor(
-    private readonly config: BookingViewClientConfig,
+    private readonly config: BookingViewTenantConfig,
     private readonly fetchFunction: typeof fetch = fetch,
     private readonly now: () => number = Date.now,
+    private readonly readSecret: (path: string) => string = (path) =>
+      readFileSync(path, 'utf8').trim(),
   ) {}
 
   async read(
@@ -144,7 +278,7 @@ export class BookingViewClient {
 
     try {
       response = await this.fetchFunction(
-        `${this.config.viewUrl}/${module}/${encodeURIComponent(bookingId)}`,
+        bookingViewUrl(this.config.viewUrl, module, bookingId),
         {
           headers: {
             Accept: 'application/json',
@@ -161,21 +295,48 @@ export class BookingViewClient {
       this.token = undefined;
     }
 
-    if (!response.ok) {
+    if (response.status === 404) {
+      // The booking does not exist (any more) for this tenant: final.
       return {
         ok: false,
-        // A booking that does not exist (any more) is final; anything else
-        // may pass once the booking service or its settings are fixed.
-        retryable: response.status !== 404,
-        reason: `view answered ${response.status}`,
+        retryable: false,
+        code: 'booking_not_found',
+        reason: 'view answered 404',
       };
     }
 
-    const view = parseBookingView(await response.json());
+    if (!response.ok) {
+      return { ok: false, retryable: true, reason: `view answered ${response.status}` };
+    }
 
-    return view === undefined
-      ? { ok: false, retryable: false, reason: 'view is malformed' }
-      : { ok: true, view };
+    let body: unknown;
+
+    try {
+      body = await response.json();
+    } catch {
+      return {
+        ok: false,
+        retryable: false,
+        code: 'view_malformed',
+        reason: 'view is not JSON',
+      };
+    }
+
+    const view = parseBookingView(body);
+
+    if (view === undefined) {
+      return {
+        ok: false,
+        retryable: false,
+        code: 'view_malformed',
+        reason: 'view is malformed',
+      };
+    }
+
+    return {
+      ok: true,
+      view: { ...view, admin_url: allowedAdminUrl(view.admin_url, this.config.adminHosts) },
+    };
   }
 
   private async accessToken(): Promise<string> {
@@ -187,7 +348,7 @@ export class BookingViewClient {
     }
 
     // Read on every renewal, so a rotated secret applies without a restart.
-    const secret = readFileSync(this.config.clientSecretFile, 'utf8').trim();
+    const secret = this.readSecret(this.config.clientSecretFile);
     const response = await this.fetchFunction(this.config.tokenUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -218,5 +379,24 @@ export class BookingViewClient {
     };
 
     return this.token.value;
+  }
+}
+
+// One client per configured tenant, built once.
+export class BookingViewClients {
+  private readonly clients = new Map<string, BookingViewClient>();
+
+  constructor(
+    configs: Map<string, BookingViewTenantConfig>,
+    makeClient: (config: BookingViewTenantConfig) => BookingViewClient = (config) =>
+      new BookingViewClient(config),
+  ) {
+    for (const [tenantId, config] of configs) {
+      this.clients.set(tenantId, makeClient(config));
+    }
+  }
+
+  forTenant(tenantId: string): BookingViewClient | undefined {
+    return this.clients.get(tenantId);
   }
 }

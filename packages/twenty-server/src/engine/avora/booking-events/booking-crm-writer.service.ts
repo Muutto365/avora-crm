@@ -9,8 +9,8 @@ import {
   NOTE_TITLE_FOR_EVENT,
   opportunityIdForBooking,
   opportunityName,
-  STAGE_FOR_EVENT,
   stableId,
+  stageForStatus,
 } from 'src/engine/avora/booking-events/booking-event.util';
 import { type BookingView } from 'src/engine/avora/booking-events/booking-view.client';
 import { buildSystemAuthContext } from 'src/engine/twenty-orm/utils/build-system-auth-context.util';
@@ -33,6 +33,34 @@ const CREATED_BY = {
   name: 'Booking',
   context: {},
 };
+
+const MAXIMUM_NOTE_VALUE_LENGTH = 500;
+
+// A select field refuses a value it has no option for; PostgreSQL reports it
+// as an invalid enum input. Only that error falls back to a write without
+// the stage; anything else propagates, so the producer retries.
+export const isUnknownSelectOptionError = (error: unknown): boolean => {
+  const messages: string[] = [];
+  let current: unknown = error;
+
+  for (let depth = 0; depth < 3 && current instanceof Error; depth++) {
+    messages.push(current.message);
+    current = (current as Error & { cause?: unknown }).cause;
+  }
+
+  return messages.some((message) => /invalid input value for enum/i.test(message));
+};
+
+// View strings come from another service and, through it, from customers:
+// one line each, control characters removed, markdown inert, bounded.
+export const noteValue = (value: string): string =>
+  value
+    .replace(/[\u0000-\u001f\u007f  ]+/g, ' ')
+    // Each value follows "Label: ", so line-start syntax (lists, headings)
+    // cannot occur; inline syntax (links, emphasis, code, html) is escaped.
+    .replace(/[\\`*_{}[\]()!|<>~]/g, (character) => `\\${character}`)
+    .trim()
+    .slice(0, MAXIMUM_NOTE_VALUE_LENGTH);
 
 // The name as the booking service holds it, split at the last space, as
 // the previous integration did.
@@ -60,13 +88,43 @@ const amountMicros = (view: BookingView) => {
     : null;
 };
 
+const isAmountEmpty = (amount: unknown): boolean =>
+  !isDefined(amount) ||
+  !isDefined((amount as { amountMicros?: unknown }).amountMicros);
+
+// Fields people curate in the CRM: set when the opportunity is created, or
+// later only while still empty. A person's edit is never overwritten, and a
+// missing value never clears one.
+export const curatedFieldsToWrite = (
+  existing: Partial<OpportunityWorkspaceEntity> | null,
+  view: BookingView,
+  personId: string | null,
+): Record<string, unknown> => {
+  const fields: Record<string, unknown> = {};
+  const amount = amountMicros(view);
+
+  if (amount !== null && (existing === null || isAmountEmpty(existing.amount))) {
+    fields.amount = amount;
+  }
+
+  if (isDefined(view.move_date) && (existing === null || !isDefined(existing.closeDate))) {
+    fields.closeDate = new Date(view.move_date);
+  }
+
+  if (isDefined(personId) && (existing === null || !isDefined(existing.pointOfContactId))) {
+    fields.pointOfContactId = personId;
+  }
+
+  return fields;
+};
+
 // One line per fact, for the timeline: what the opportunity's own fields
 // cannot hold until the tenant's data model carries them.
 export const noteBody = (event: BookingEvent, view: BookingView): string => {
-  const lines: string[] = [`Booking: ${event.booking.reference}`];
+  const lines: string[] = [`Booking: ${noteValue(event.booking.reference)}`];
   const add = (label: string, value: string | null | undefined) => {
-    if (isDefined(value) && value.length > 0) {
-      lines.push(`${label}: ${value}`);
+    if (isDefined(value) && value.trim().length > 0) {
+      lines.push(`${label}: ${noteValue(value)}`);
     }
   };
 
@@ -91,8 +149,11 @@ export const noteBody = (event: BookingEvent, view: BookingView): string => {
   }
 
   add('Phone as typed', view.contact.phone === null ? view.contact.phone_as_typed : null);
-  add('Session', view.ux_session);
-  add('Details', view.admin_url);
+  // Already checked against the tenant's allowed admin hosts; not escaped,
+  // so it stays a link.
+  if (isDefined(view.admin_url)) {
+    lines.push(`Details: <${view.admin_url}>`);
+  }
   add('Recorded by', event.actor);
   add('At', event.occurredAt);
 
@@ -137,15 +198,11 @@ export class BookingCrmWriterService {
       return { opportunityId, personId, created: false, stageApplied: false };
     }
 
-    const stage = STAGE_FOR_EVENT[event.name];
-    const facts = {
-      amount: amountMicros(view),
-      closeDate: isDefined(view.move_date) ? new Date(view.move_date) : null,
-      ...(isDefined(personId) ? { pointOfContactId: personId } : {}),
-    };
-
+    // From the booking's status now, never from the event's name.
+    const stage = stageForStatus(view.status);
+    const curated = curatedFieldsToWrite(existing ?? null, view, personId);
     let created = false;
-    let stageApplied = false;
+    let stageApplied: boolean;
 
     if (!isDefined(existing)) {
       const position =
@@ -159,7 +216,7 @@ export class BookingCrmWriterService {
         ),
         position,
         createdBy: CREATED_BY,
-        ...facts,
+        ...curated,
       };
 
       stageApplied = await this.tryWithStage(stage, (stageField) =>
@@ -167,9 +224,22 @@ export class BookingCrmWriterService {
       );
       created = true;
     } else {
-      stageApplied = await this.tryWithStage(stage, (stageField) =>
-        opportunityRepository.update(opportunityId, { ...facts, ...stageField }),
-      );
+      const stageToWrite =
+        isDefined(stage) && existing.stage !== stage ? stage : undefined;
+
+      stageApplied = isDefined(stage) && existing.stage === stage;
+
+      if (isDefined(stageToWrite) || Object.keys(curated).length > 0) {
+        const applied = await this.tryWithStage(stageToWrite, async (stageField) => {
+          const update = { ...curated, ...stageField };
+
+          if (Object.keys(update).length > 0) {
+            await opportunityRepository.update(opportunityId, update);
+          }
+        });
+
+        stageApplied = stageApplied || applied;
+      }
     }
 
     await this.addNote(event, view, opportunityId);
@@ -177,9 +247,6 @@ export class BookingCrmWriterService {
     return { opportunityId, personId, created, stageApplied };
   }
 
-  // Stage values belong to the tenant's data model. When the workspace has
-  // no such option, the write is repeated without the stage: the record and
-  // its timeline still follow the booking.
   private async tryWithStage(
     stage: string | undefined,
     write: (stageField: { stage?: string }) => Promise<unknown>,
@@ -195,9 +262,11 @@ export class BookingCrmWriterService {
 
       return true;
     } catch (error) {
-      this.logger.warn(
-        `Stage ${stage} not applied (${error instanceof Error ? error.name : 'error'}); writing without it`,
-      );
+      if (!isUnknownSelectOptionError(error)) {
+        throw error;
+      }
+
+      this.logger.warn(`Stage ${stage} is not an option in this workspace; writing without it`);
       await write({});
 
       return false;
@@ -263,16 +332,14 @@ export class BookingCrmWriterService {
       NoteTargetWorkspaceEntity,
       { shouldBypassPermissionChecks: true },
     );
-    // One note per event: a redelivered event writes over its own note
-    // instead of adding a second one.
+    // One note per event: a redelivered event finds its note already there.
     const noteId = stableId(`${event.booking.reference}#${event.id}`);
-    const body = noteBody(event, view);
 
     await noteRepository.insert(
       {
         id: noteId,
         title: NOTE_TITLE_FOR_EVENT[event.name],
-        bodyV2: { blocknote: null, markdown: body },
+        bodyV2: { blocknote: null, markdown: noteBody(event, view) },
         position: 0,
         createdBy: CREATED_BY,
       },

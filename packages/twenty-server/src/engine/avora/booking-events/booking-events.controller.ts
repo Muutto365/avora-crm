@@ -5,6 +5,7 @@ import {
   HttpCode,
   HttpException,
   HttpStatus,
+  Injectable,
   Logger,
   NotFoundException,
   Post,
@@ -22,14 +23,18 @@ import { isDefined } from 'twenty-shared/utils';
 import { WorkspaceActivationStatus } from 'twenty-shared/workspace';
 import { Repository } from 'typeorm';
 
-import { BookingCrmWriterService } from 'src/engine/avora/booking-events/booking-crm-writer.service';
+import {
+  BookingCrmWriterService,
+  type BookingWriteResult,
+} from 'src/engine/avora/booking-events/booking-crm-writer.service';
 import {
   MAXIMUM_EVENT_BYTES,
   parseBookingEvent,
+  readBookingEventTypePrefix,
 } from 'src/engine/avora/booking-events/booking-event.util';
 import {
-  BookingViewClient,
-  readBookingViewClientConfig,
+  BookingViewClients,
+  parseBookingViewClients,
 } from 'src/engine/avora/booking-events/booking-view.client';
 import {
   parseEventProducers,
@@ -39,17 +44,52 @@ import { parseOidcBearerConfig } from 'src/engine/avora/identity/oidc-bearer.con
 import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
 import { PublicEndpointGuard } from 'src/engine/guards/public-endpoint.guard';
 
-// The body parser takes `application/json` only; a CloudEvent in structured
-// mode arrives as `application/cloudevents+json`, so its stream is unread
-// and is read here, bounded.
+// What the receiver is configured with, read from the environment once. A
+// malformed setting stops the server at boot.
+@Injectable()
+export class BookingEventsSettings {
+  readonly verifier = new ServiceTokenVerifier(
+    parseOidcBearerConfig(process.env),
+    parseEventProducers(process.env),
+  );
+  readonly viewClients = new BookingViewClients(
+    parseBookingViewClients(process.env),
+  );
+  readonly typePrefix = readBookingEventTypePrefix(process.env);
+}
+
+const tooLarge = () =>
+  new HttpException('too_large', HttpStatus.PAYLOAD_TOO_LARGE);
+
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new BadRequestException('invalid_input');
+  }
+};
+
+// The body parser takes `application/json` only and keeps its raw bytes; a
+// CloudEvent in structured mode arrives as `application/cloudevents+json`,
+// whose stream is unread and is read here. Both are bounded.
 export const readEventBody = async (request: Request): Promise<unknown> => {
+  const rawBody = (request as Request & { rawBody?: Buffer }).rawBody;
+
+  if (Buffer.isBuffer(rawBody)) {
+    if (rawBody.length > MAXIMUM_EVENT_BYTES) {
+      throw tooLarge();
+    }
+
+    return parseJson(rawBody.toString('utf8'));
+  }
+
   const parsed: unknown = request.body;
 
-  if (
-    typeof parsed === 'object' &&
-    parsed !== null &&
-    Object.keys(parsed).length > 0
-  ) {
+  if (typeof parsed === 'object' && parsed !== null && Object.keys(parsed).length > 0) {
+    if (Buffer.byteLength(JSON.stringify(parsed)) > MAXIMUM_EVENT_BYTES) {
+      throw tooLarge();
+    }
+
     return parsed;
   }
 
@@ -62,41 +102,31 @@ export const readEventBody = async (request: Request): Promise<unknown> => {
     size += buffer.length;
 
     if (size > MAXIMUM_EVENT_BYTES) {
-      throw new HttpException('too_large', HttpStatus.PAYLOAD_TOO_LARGE);
+      throw tooLarge();
     }
 
     chunks.push(buffer);
   }
 
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
-    throw new BadRequestException('invalid_input');
-  }
+  return parseJson(Buffer.concat(chunks).toString('utf8'));
 };
 
 // Booking events, one CloudEvent per request, from the services listed in
 // AVORA_EVENT_PRODUCERS, each calling as itself. A person's token is never
 // accepted here. Answers: 200 written, 202 not an event this server acts
-// on, 400 malformed, 401 or 403 the caller, 404 no workspace for the
-// tenant yet, 422 the booking cannot be read, 503 try again later.
+// on, 400 malformed, 401 or 403 the caller, 404 no workspace for the tenant
+// yet, 413 too large, 422 final (the booking cannot be read, or this tenant
+// has no read credentials), 503 try again later.
 @Controller('internal/avora/v1/events')
 @UseGuards(PublicEndpointGuard)
 export class BookingEventsController {
   private readonly logger = new Logger(BookingEventsController.name);
-  private readonly verifier = new ServiceTokenVerifier(
-    parseOidcBearerConfig(process.env),
-    parseEventProducers(process.env),
-  );
-  private readonly viewClientConfig = readBookingViewClientConfig(process.env);
-  private readonly viewClient = isDefined(this.viewClientConfig)
-    ? new BookingViewClient(this.viewClientConfig)
-    : undefined;
 
   constructor(
     @InjectRepository(WorkspaceEntity)
     private readonly workspaceRepository: Repository<WorkspaceEntity>,
     private readonly writer: BookingCrmWriterService,
+    private readonly settings: BookingEventsSettings,
   ) {}
 
   @Post()
@@ -115,7 +145,7 @@ export class BookingEventsController {
       throw new UnauthorizedException();
     }
 
-    const verification = await this.verifier.verify(token);
+    const verification = await this.settings.verifier.verify(token);
 
     if (!verification.ok) {
       this.logger.warn(`Event refused: ${verification.reason}`);
@@ -125,7 +155,10 @@ export class BookingEventsController {
         : new UnauthorizedException();
     }
 
-    const parsed = parseBookingEvent(await readEventBody(request));
+    const parsed = parseBookingEvent(
+      await readEventBody(request),
+      this.settings.typePrefix,
+    );
 
     if (parsed.kind === 'invalid') {
       throw new BadRequestException(`invalid_event: ${parsed.reason}`);
@@ -144,6 +177,17 @@ export class BookingEventsController {
       throw new ForbiddenException('tenant');
     }
 
+    const viewClient = this.settings.viewClients.forTenant(event.booking.tenantId);
+
+    // Final, not a retry loop: nothing changes until a person configures it.
+    if (!isDefined(viewClient)) {
+      this.logger.error(
+        `Booking events refused for tenant ${event.booking.tenantId}: no entry in AVORA_BOOKING_VIEW_CLIENTS`,
+      );
+
+      throw new UnprocessableEntityException('no_view_credentials_for_tenant');
+    }
+
     const workspace = await this.workspaceRepository.findOne({
       where: {
         tenantId: event.booking.tenantId,
@@ -155,32 +199,33 @@ export class BookingEventsController {
       throw new NotFoundException('not_provisioned');
     }
 
-    if (!isDefined(this.viewClient)) {
-      this.logger.error(
-        'Booking events refused: AVORA_BOOKING_VIEW_URL or the service client settings are unset',
-      );
-
-      throw new ServiceUnavailableException();
-    }
-
-    const view = await this.viewClient.read(
-      event.booking.module,
-      event.booking.bookingId,
-    );
+    const view = await viewClient.read(event.booking.module, event.booking.bookingId);
 
     if (!view.ok) {
       this.logger.warn(`Booking view not read for event ${event.id}: ${view.reason}`);
 
-      throw view.retryable
-        ? new ServiceUnavailableException()
-        : new UnprocessableEntityException('booking_unreadable');
+      if (view.retryable) {
+        throw new ServiceUnavailableException();
+      }
+
+      throw new UnprocessableEntityException(view.code);
     }
 
     if (view.view.booking !== event.booking.reference) {
       throw new UnprocessableEntityException('booking_mismatch');
     }
 
-    const result = await this.writer.write(workspace.id, event, view.view);
+    let result: BookingWriteResult;
+
+    try {
+      result = await this.writer.write(workspace.id, event, view.view);
+    } catch (error) {
+      this.logger.error(
+        `Booking event ${event.id} not written: ${error instanceof Error ? error.name : 'error'}`,
+      );
+
+      throw new ServiceUnavailableException();
+    }
 
     this.logger.log(
       `Booking event ${event.id} (${event.name}) written to opportunity ${result.opportunityId}`,
