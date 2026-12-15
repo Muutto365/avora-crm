@@ -307,6 +307,15 @@ export const parseBookingView = (body: unknown): BookingView | undefined => {
     return undefined;
   }
 
+  // The view is the only source of a booking's lead link: a lead that is
+  // there but not a lead reference makes the whole view malformed.
+  const hasLead = body.lead !== undefined && body.lead !== null;
+  const lead = hasLead ? parseLeadReference(body.lead) : undefined;
+
+  if (hasLead && lead === undefined) {
+    return undefined;
+  }
+
   const contact = isRecord(body.contact) ? body.contact : {};
   const price = isRecord(body.quoted_price) ? body.quoted_price : undefined;
   const route = isRecord(body.route) ? body.route : undefined;
@@ -344,8 +353,7 @@ export const parseBookingView = (body: unknown): BookingView | undefined => {
     source: stringOrNull(body.source),
     cancellation_reason: stringOrNull(body.cancellation_reason),
     admin_url: stringOrNull(body.admin_url),
-    // Only a well-formed lead reference; anything else is no lead.
-    lead: parseLeadReference(body.lead)?.reference ?? null,
+    lead: lead?.reference ?? null,
   };
 };
 

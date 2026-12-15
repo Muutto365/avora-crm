@@ -282,14 +282,18 @@ export class BookingCrmWriterService {
   }
 
   // The opportunity a booking event writes to. The booking's own, if it has
-  // one; otherwise the lead's it converted from (found or to be created), so
-  // a lead and its booking stay one record; otherwise the booking's own.
+  // one; otherwise that of the lead it converted from (found or to be
+  // created), so a lead and its booking stay one record; otherwise its own.
+  // The lead comes from the booking view only: the event's data.lead is a
+  // cross-check (the controller refuses a mismatch), never the link itself.
+  // A lead opportunity a person trashed is not followed: the booking falls
+  // back to its own, rather than disappearing into the trash with it.
   private async opportunityForBooking(
     event: BookingEvent,
     view: BookingView,
   ): Promise<string> {
     const bookingOpportunityId = opportunityIdForBooking(event.booking.reference);
-    const lead = parseLeadReference(view.lead ?? event.lead?.reference);
+    const lead = parseLeadReference(view.lead);
 
     if (
       !isDefined(lead) ||
@@ -299,9 +303,16 @@ export class BookingCrmWriterService {
       return bookingOpportunityId;
     }
 
-    const own = await this.findOpportunity(bookingOpportunityId);
+    if (isDefined(await this.findOpportunity(bookingOpportunityId))) {
+      return bookingOpportunityId;
+    }
 
-    return isDefined(own) ? bookingOpportunityId : opportunityIdForLead(lead.reference);
+    const leadOpportunityId = opportunityIdForLead(lead.reference);
+    const leadOpportunity = await this.findOpportunity(leadOpportunityId);
+
+    return isDefined(leadOpportunity) && isDefined(leadOpportunity.deletedAt)
+      ? bookingOpportunityId
+      : leadOpportunityId;
   }
 
   private async writeInWorkspace(
@@ -340,6 +351,7 @@ export class BookingCrmWriterService {
     if (
       isDefined(converted) &&
       converted.tenantId === event.lead.tenantId &&
+      converted.module === event.lead.module &&
       !isDefined(await this.findOpportunity(opportunityId))
     ) {
       const bookingOpportunityId = opportunityIdForBooking(converted.reference);

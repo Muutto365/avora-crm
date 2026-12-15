@@ -63,6 +63,22 @@ export const INVISIBLE_CHARACTERS = new RegExp(
 export const stripInvisible = (value: string): string =>
   value.replace(INVISIBLE_CHARACTERS, ' ').replace(/ {2,}/g, ' ').trim();
 
+// The two namespaces must not overlap: an event type would otherwise match
+// both, and which reading wins would depend on the order of the checks.
+export const assertDistinctTypePrefixes = (
+  bookingPrefix: string,
+  leadPrefix: string | undefined,
+): void => {
+  if (
+    isDefined(leadPrefix) &&
+    (leadPrefix.startsWith(bookingPrefix) || bookingPrefix.startsWith(leadPrefix))
+  ) {
+    throw new BookingEventConfigError(
+      'AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX and AVORA_BOOKING_EVENT_TYPE_PREFIX must not overlap',
+    );
+  }
+};
+
 // The producer's CloudEvents source: the booking system, `/booking`.
 export const BOOKING_EVENT_SOURCE = '/booking';
 export const MAXIMUM_EVENT_BYTES = 64 * 1024;
@@ -127,7 +143,7 @@ export type LeadEvent = {
 export type ParsedEvent =
   | { kind: 'booking'; event: BookingEvent }
   | { kind: 'lead'; event: LeadEvent }
-  | { kind: 'ignored'; reason: string }
+  | { kind: 'ignored'; reason: string; type?: string }
   | { kind: 'invalid'; reason: string };
 
 const UUID_PATTERN =
@@ -208,13 +224,14 @@ const readOccurrence = (
 
 const parseLeadEvent = (
   id: string,
+  type: string,
   name: string,
   subject: unknown,
   tenantid: unknown,
   data: unknown,
 ): ParsedEvent => {
   if (!isLeadEventName(name)) {
-    return { kind: 'ignored', reason: 'lead event this server does not act on' };
+    return { kind: 'ignored', reason: 'lead event this server does not act on', type };
   }
 
   const lead = parseLeadReference(subject);
@@ -267,21 +284,21 @@ export const parseBookingEvent = (
   }
 
   if (source !== BOOKING_EVENT_SOURCE) {
-    return { kind: 'ignored', reason: 'not a booking event' };
+    return { kind: 'ignored', reason: 'not a booking event', type };
   }
 
   if (isDefined(leadTypePrefix) && type.startsWith(leadTypePrefix)) {
-    return parseLeadEvent(id, type.slice(leadTypePrefix.length), subject, tenantid, data);
+    return parseLeadEvent(id, type, type.slice(leadTypePrefix.length), subject, tenantid, data);
   }
 
   if (!type.startsWith(typePrefix)) {
-    return { kind: 'ignored', reason: 'not a booking event' };
+    return { kind: 'ignored', reason: 'not a booking event', type };
   }
 
   const name = type.slice(typePrefix.length);
 
   if (!isBookingEventName(name)) {
-    return { kind: 'ignored', reason: 'booking event this server does not act on' };
+    return { kind: 'ignored', reason: 'booking event this server does not act on', type };
   }
 
   const booking = parseBookingReference(subject);

@@ -28,9 +28,11 @@ import {
   type BookingWriteResult,
 } from 'src/engine/avora/booking-events/booking-crm-writer.service';
 import {
+  assertDistinctTypePrefixes,
   type LeadEvent,
   MAXIMUM_EVENT_BYTES,
   parseBookingEvent,
+  parseLeadReference,
   readBookingEventTypePrefix,
   readBookingLeadEventTypePrefix,
 } from 'src/engine/avora/booking-events/booking-event.util';
@@ -56,9 +58,8 @@ export class BookingEventsSettings {
     parseOidcBearerConfig(process.env),
     this.producers,
   );
-  readonly viewClients = new BookingViewClients(
-    parseBookingViewClients(process.env),
-  );
+  private readonly viewConfigs = parseBookingViewClients(process.env);
+  readonly viewClients = new BookingViewClients(this.viewConfigs);
   // Required once a producer is listed. With none, every caller is refused
   // before it would be read.
   readonly typePrefix: string | undefined =
@@ -66,6 +67,23 @@ export class BookingEventsSettings {
   // Optional: without it, lead events are acknowledged and dropped.
   readonly leadTypePrefix: string | undefined =
     readBookingLeadEventTypePrefix(process.env);
+
+  constructor() {
+    if (isDefined(this.typePrefix)) {
+      assertDistinctTypePrefixes(this.typePrefix, this.leadTypePrefix);
+    }
+
+    // Not an error: a tenant may be configured later. Until then every lead
+    // event is a final 422 for its tenant.
+    if (
+      isDefined(this.leadTypePrefix) &&
+      ![...this.viewConfigs.values()].some((config) => isDefined(config.leadViewUrl))
+    ) {
+      new Logger(BookingEventsSettings.name).warn(
+        'AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX is set but no tenant in AVORA_BOOKING_VIEW_CLIENTS has a lead_view_url',
+      );
+    }
+  }
 }
 
 const tooLarge = () =>
@@ -182,6 +200,10 @@ export class BookingEventsController {
     }
 
     if (parsed.kind === 'ignored') {
+      // The type is the producer's text: logged bounded and inert.
+      const type = (parsed.type ?? 'unknown').replace(/[^A-Za-z0-9._-]/g, '?').slice(0, 200);
+
+      this.logger.log(`Event ignored (${parsed.reason}): type ${type}`);
       response.status(202);
 
       return { status: 'ignored' };
@@ -214,6 +236,22 @@ export class BookingEventsController {
 
     if (view.view.booking !== event.booking.reference) {
       throw new UnprocessableEntityException('booking_mismatch');
+    }
+
+    // The view is the only source of the booking's lead link. Its lead must
+    // be in the booking's tenant and module, and an event that names a lead
+    // must name the same one; data.lead never links on its own.
+    const viewLead = parseLeadReference(view.view.lead);
+
+    if (
+      (isDefined(viewLead) &&
+        (viewLead.tenantId !== event.booking.tenantId ||
+          viewLead.module !== event.booking.module)) ||
+      (isDefined(event.lead) &&
+        isDefined(view.view.lead) &&
+        event.lead.reference !== view.view.lead)
+    ) {
+      throw new UnprocessableEntityException('lead_mismatch');
     }
 
     let result: BookingWriteResult;

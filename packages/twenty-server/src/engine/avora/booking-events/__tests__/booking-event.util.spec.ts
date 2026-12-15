@@ -9,6 +9,7 @@ import {
   parseLeadReference,
   readBookingEventTypePrefix,
   readBookingLeadEventTypePrefix,
+  assertDistinctTypePrefixes,
   stripInvisible,
   stageForStatus,
 } from 'src/engine/avora/booking-events/booking-event.util';
@@ -239,6 +240,38 @@ describe('lead events', () => {
     expect(withLead(LEAD.replace('/moving/', '/removal/')).kind).toBe('invalid');
     expect(withLead(LEAD.replace(TENANT, '0b6f7c3e-2a59-4d8e-9a43-1f2e3d4c5b6a')).kind).toBe('invalid');
     expect(withLead('lead-key-digest').kind).toBe('invalid');
+  });
+
+  it('refuses a lead event whose data names another lead, with everything else valid', () => {
+    const other = LEAD.replace('3f0c7a52', '4a1d8b63');
+    const parsed = parseBookingEvent(
+      leadEvent({
+        data: { lead: other, module: 'moving', occurred_at: '2026-12-15T10:29:58Z', actor: 'system:booking/funnel' },
+      }),
+      PREFIX,
+      LEAD_PREFIX,
+    );
+
+    expect(parsed).toEqual({ kind: 'invalid', reason: 'data' });
+    // The same document with the subject's lead is valid: only the lead differs.
+    expect(parseBookingEvent(leadEvent(), PREFIX, LEAD_PREFIX).kind).toBe('lead');
+  });
+
+  it('refuses lead and booking prefixes that overlap', () => {
+    expect(() => assertDistinctTypePrefixes(PREFIX, PREFIX)).toThrow('must not overlap');
+    expect(() => assertDistinctTypePrefixes('com.example.booking.', 'com.example.booking.lead.')).toThrow(
+      'must not overlap',
+    );
+    expect(() => assertDistinctTypePrefixes(PREFIX, 'com.example.')).toThrow('must not overlap');
+    expect(() => assertDistinctTypePrefixes(PREFIX, LEAD_PREFIX)).not.toThrow();
+    expect(() => assertDistinctTypePrefixes(PREFIX, undefined)).not.toThrow();
+  });
+
+  it('carries the type of an event it ignores, for the log', () => {
+    expect(parseBookingEvent(event({ type: 'org.other.thing' }), PREFIX, LEAD_PREFIX)).toMatchObject({
+      kind: 'ignored',
+      type: 'org.other.thing',
+    });
   });
 
   it('has its own opportunity id and an optional, checked prefix setting', () => {

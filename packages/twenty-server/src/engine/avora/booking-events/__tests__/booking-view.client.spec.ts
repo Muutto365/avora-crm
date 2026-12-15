@@ -316,10 +316,20 @@ describe('leads', () => {
     expect(parseLeadView(leadBody({ move_date: '2026-02-31' }))).toBeUndefined();
   });
 
-  it('keeps a booking view\'s lead only when it is a lead reference', () => {
+  it('reads a booking view\'s lead, and refuses the whole view when the lead is malformed', async () => {
     expect(parseBookingView(viewBody({ lead: LEAD }))?.lead).toBe(LEAD);
-    expect(parseBookingView(viewBody({ lead: 'some-digest' }))?.lead).toBeNull();
     expect(parseBookingView(viewBody())?.lead).toBeNull();
+    expect(parseBookingView(viewBody({ lead: null }))?.lead).toBeNull();
+    expect(parseBookingView(viewBody({ lead: 'some-digest' }))).toBeUndefined();
+    expect(parseBookingView(viewBody({ lead: 42 }))).toBeUndefined();
+
+    const { client } = makeClient(() => jsonResponse(200, viewBody({ lead: 'some-digest' })));
+
+    await expect(client.read('moving', '22222222-2222-2222-2222-222222222222')).resolves.toMatchObject({
+      ok: false,
+      retryable: false,
+      code: 'view_malformed',
+    });
   });
 
   it('reads an optional https lead_view_url per tenant', () => {

@@ -284,6 +284,47 @@ describe('BookingEventsController and leads', () => {
     expect(mismatch.writeLead).not.toHaveBeenCalled();
   });
 
+  it('cross-checks a booking event\'s lead against the view, which alone links it', async () => {
+    const otherLead = leadReference(TENANT_A).replace('3f0c7a52', '4a1d8b63');
+    const withLead = (lead: string) => {
+      const body = event();
+
+      return { ...body, data: { ...body.data, lead } };
+    };
+
+    // The event names a lead, the view another: final.
+    const mismatch = setUp({ viewResult: { ok: true, view: { ...view(), lead: leadReference(TENANT_A) } } });
+
+    await expect(mismatch.controller.receive(request(withLead(otherLead)), mismatch.response)).rejects.toMatchObject({
+      status: 422,
+    });
+    expect(mismatch.write).not.toHaveBeenCalled();
+
+    // The same lead: written.
+    const same = setUp({ viewResult: { ok: true, view: { ...view(), lead: leadReference(TENANT_A) } } });
+
+    await expect(
+      same.controller.receive(request(withLead(leadReference(TENANT_A))), same.response),
+    ).resolves.toMatchObject({ status: 'written' });
+
+    // The event names a lead, the view none: written, and the writer gets
+    // the view's null, so nothing links to the lead.
+    const unlinked = setUp();
+
+    await expect(
+      unlinked.controller.receive(request(withLead(leadReference(TENANT_A))), unlinked.response),
+    ).resolves.toMatchObject({ status: 'written' });
+    expect(unlinked.write.mock.calls[0][2].lead).toBeNull();
+
+    // A view whose lead is another tenant's: final.
+    const foreign = setUp({ viewResult: { ok: true, view: { ...view(), lead: leadReference(TENANT_B) } } });
+
+    await expect(foreign.controller.receive(request(event()), foreign.response)).rejects.toMatchObject({
+      status: 422,
+    });
+    expect(foreign.write).not.toHaveBeenCalled();
+  });
+
   it('answers 422 for a final lead view error and 503 for a retryable one', async () => {
     const final = setUp({
       leadViewResult: { ok: false, retryable: false, code: 'no_lead_view_for_tenant', reason: 'x' },

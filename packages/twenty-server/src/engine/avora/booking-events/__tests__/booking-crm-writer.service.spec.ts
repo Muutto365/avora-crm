@@ -524,6 +524,78 @@ describe('BookingCrmWriterService and leads', () => {
     expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('QUOTE_SENT');
   });
 
+  it('never links a booking to a lead named only by the event, not by the view', async () => {
+    const { writer, records } = setUp();
+
+    await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+    const result = await writer.write(
+      WORKSPACE_ID,
+      {
+        ...bookingEvent('created'),
+        lead: {
+          reference: LEAD_REFERENCE,
+          tenantId: TENANT,
+          module: 'moving',
+          leadId: '3f0c7a52-9d1e-4b6a-8c2f-5e7d9a1b4c30',
+        },
+      },
+      makeView({ lead: null }),
+    );
+
+    expect(result.opportunityId).toBe(OPPORTUNITY_ID);
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('QUOTE_SENT');
+  });
+
+  it('falls back to the booking\'s own opportunity when its lead\'s was trashed', async () => {
+    const { writer, records, repository } = setUp();
+
+    records.set(LEAD_OPPORTUNITY_ID, { id: LEAD_OPPORTUNITY_ID, deletedAt: '2026-12-01T00:00:00Z' });
+
+    const result = await writer.write(
+      WORKSPACE_ID,
+      bookingEvent('created'),
+      makeView({ lead: LEAD_REFERENCE }),
+    );
+
+    expect(result).toMatchObject({ opportunityId: OPPORTUNITY_ID, created: true });
+    expect(records.get(OPPORTUNITY_ID)?.stage).toBe('CUSTOMER');
+    // The trashed one stays as the person left it.
+    expect(records.get(LEAD_OPPORTUNITY_ID)).toEqual({
+      id: LEAD_OPPORTUNITY_ID,
+      deletedAt: '2026-12-01T00:00:00Z',
+    });
+    expect(repository(NoteTargetWorkspaceEntity).insert.mock.calls[0][0].targetOpportunityId).toBe(
+      OPPORTUNITY_ID,
+    );
+
+    // Later events of the booking stay there.
+    await writer.write(
+      WORKSPACE_ID,
+      bookingEvent('cancelled', '0193a5b2-0000-7000-8000-000000000014'),
+      makeView({ status: 'cancelled', lead: LEAD_REFERENCE }),
+    );
+    expect(records.get(OPPORTUNITY_ID)?.stage).toBe('FOLLOW_UP');
+  });
+
+  it('does not follow a converted booking of another module', async () => {
+    const { writer, records } = setUp();
+    const removalBooking = REFERENCE.replace('/moving/', '/removal/');
+
+    records.set(opportunityIdForBooking(removalBooking), {
+      id: opportunityIdForBooking(removalBooking),
+      deletedAt: null,
+      stage: 'CUSTOMER',
+    });
+
+    const result = await writer.writeLead(
+      WORKSPACE_ID,
+      leadEvent(),
+      makeLeadView({ status: 'converted', booking: removalBooking }),
+    );
+
+    expect(result.opportunityId).toBe(LEAD_OPPORTUNITY_ID);
+  });
+
   it('leaves a lead\'s opportunity a person deleted alone', async () => {
     const { writer, repository, records } = setUp();
 
