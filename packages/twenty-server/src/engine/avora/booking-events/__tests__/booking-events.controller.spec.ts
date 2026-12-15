@@ -112,7 +112,8 @@ const setUp = ({
   workspace?: { id: string } | null;
   writerError?: Error;
   leadViewResult?: LeadViewResult;
-  leadTypePrefix?: string;
+  // null: not configured (undefined would take the default).
+  leadTypePrefix?: string | null;
 } = {}) => {
   const read = jest.fn().mockResolvedValue(viewResult);
   const readLead = jest.fn().mockResolvedValue(leadViewResult);
@@ -134,7 +135,7 @@ const setUp = ({
     verifier: { verify: jest.fn().mockResolvedValue(verification) },
     viewClients: { forTenant: jest.fn(() => (hasViewClient ? { read, readLead } : undefined)) },
     typePrefix: 'com.example.booking.booking.',
-    leadTypePrefix,
+    leadTypePrefix: leadTypePrefix ?? undefined,
   } as unknown as BookingEventsSettings;
   const findOne = jest.fn().mockResolvedValue(workspace);
   const controller = new BookingEventsController(
@@ -300,7 +301,7 @@ describe('BookingEventsController and leads', () => {
   });
 
   it('acknowledges and drops lead events while no lead prefix is configured', async () => {
-    const { controller, response, readLead } = setUp({ leadTypePrefix: undefined });
+    const { controller, response, readLead } = setUp({ leadTypePrefix: null });
 
     await expect(controller.receive(request(leadEventBody()), response)).resolves.toEqual({ status: 'ignored' });
     expect(response.status).toHaveBeenCalledWith(202);
