@@ -51,9 +51,10 @@ const view = (booking = reference(TENANT_A)) => ({
   admin_url: null,
 });
 
-const request = (body: unknown, authorization: string | undefined = 'Bearer token') =>
+// null: no Authorization header (undefined would take the default).
+const request = (body: unknown, authorization: string | null = 'Bearer token') =>
   ({
-    headers: authorization === undefined ? {} : { authorization },
+    headers: authorization === null ? {} : { authorization },
     rawBody: Buffer.from(JSON.stringify(body)),
     body,
   }) as unknown as Request;
@@ -107,7 +108,7 @@ describe('BookingEventsController', () => {
   });
 
   it('answers 401 without a token or for a refused one, 403 for an unlisted service', async () => {
-    await expect(setUp().controller.receive(request(event(), undefined), setUp().response)).rejects.toMatchObject({ status: 401 });
+    await expect(setUp().controller.receive(request(event(), null), setUp().response)).rejects.toMatchObject({ status: 401 });
 
     const delegated = setUp({ verification: { ok: false, reason: 'delegated token' } });
 
