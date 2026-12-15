@@ -41,6 +41,8 @@ export const INVISIBLE_CHARACTERS = new RegExp(
 export const stripInvisible = (value: string): string =>
   value.replace(INVISIBLE_CHARACTERS, ' ').replace(/ {2,}/g, ' ').trim();
 
+// The producer's CloudEvents source: the booking system, `/booking`.
+export const BOOKING_EVENT_SOURCE = '/booking';
 export const MAXIMUM_EVENT_BYTES = 64 * 1024;
 
 export const BOOKING_MODULES = ['moving', 'removal'] as const;
