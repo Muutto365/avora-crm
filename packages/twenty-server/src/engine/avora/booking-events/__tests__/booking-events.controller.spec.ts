@@ -22,7 +22,7 @@ const event = (tenant = TENANT_A) => ({
   specversion: '1.0',
   id: '0193a5b2-7c41-7d10-8e2f-4a5b6c7d8e9f',
   source: '/booking',
-  type: 'fi.muutto365.booking.booking.created',
+  type: 'com.example.booking.booking.created',
   subject: reference(tenant),
   time: '2026-12-15T10:30:00Z',
   datacontenttype: 'application/json',
@@ -84,26 +84,32 @@ const setUp = ({
   const settings = {
     verifier: { verify: jest.fn().mockResolvedValue(verification) },
     viewClients: { forTenant: jest.fn(() => (hasViewClient ? { read } : undefined)) },
-    typePrefix: 'fi.muutto365.booking.booking.',
+    typePrefix: 'com.example.booking.booking.',
   } as unknown as BookingEventsSettings;
+  const findOne = jest.fn().mockResolvedValue(workspace);
   const controller = new BookingEventsController(
-    { findOne: jest.fn().mockResolvedValue(workspace) } as unknown as Repository<WorkspaceEntity>,
+    { findOne } as unknown as Repository<WorkspaceEntity>,
     { write } as unknown as BookingCrmWriterService,
     settings,
   );
   const response = { status: jest.fn() } as unknown as Response;
 
-  return { controller, response, read, write };
+  return { controller, response, read, write, findOne, settings };
 };
 
 describe('BookingEventsController', () => {
   it('writes a booking event of the caller’s tenant', async () => {
-    const { controller, response, write } = setUp();
+    const { controller, response, write, findOne, settings, read } = setUp();
 
     await expect(controller.receive(request(event()), response)).resolves.toMatchObject({
       status: 'written',
       opportunity_id: 'opportunity-1',
     });
+    expect(settings.viewClients.forTenant).toHaveBeenCalledWith(TENANT_A);
+    expect(findOne).toHaveBeenCalledWith({
+      where: { tenantId: TENANT_A, activationStatus: 'ACTIVE' },
+    });
+    expect(read).toHaveBeenCalledWith('moving', BOOKING_ID);
     expect(write).toHaveBeenCalledWith('workspace-a', expect.anything(), view());
   });
 
@@ -170,6 +176,13 @@ describe('BookingEventsController', () => {
     await expect(controller.receive(request(event()), response)).rejects.toMatchObject({
       status: 503,
     });
+  });
+
+  it('refuses every caller while no producer is configured', async () => {
+    const unconfigured = setUp();
+
+    (unconfigured.settings as { typePrefix: string | undefined }).typePrefix = undefined;
+    await expect(unconfigured.controller.receive(request(event()), unconfigured.response)).rejects.toMatchObject({ status: 403 });
   });
 
   it('answers 202 for an event it does not act on, 404 for an unprovisioned tenant', async () => {

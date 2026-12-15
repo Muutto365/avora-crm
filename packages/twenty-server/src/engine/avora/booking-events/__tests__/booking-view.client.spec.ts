@@ -3,6 +3,7 @@ import {
   BookingViewClient,
   BookingViewConfigError,
   bookingViewUrl,
+  isCalendarDate,
   parseBookingView,
   parseBookingViewClients,
   type BookingViewTenantConfig,
@@ -87,6 +88,12 @@ describe('BookingViewClient', () => {
       ok: false,
       retryable: true,
     });
+    expect(await makeClient(() => jsonResponse(403, {})).client.read('moving', '1')).toEqual({
+      ok: false,
+      retryable: false,
+      code: 'view_forbidden',
+      reason: 'view answered 403',
+    });
   });
 
   it('treats a body that is not JSON, or an invalid move date, as final', async () => {
@@ -97,6 +104,9 @@ describe('BookingViewClient', () => {
     });
     expect(
       await makeClient(() => jsonResponse(200, viewBody({ move_date: 'next week' }))).client.read('moving', '1'),
+    ).toMatchObject({ ok: false, retryable: false, code: 'view_malformed' });
+    expect(
+      await makeClient(() => jsonResponse(200, viewBody({ move_date: '2026-02-31' }))).client.read('moving', '1'),
     ).toMatchObject({ ok: false, retryable: false, code: 'view_malformed' });
   });
 
@@ -125,6 +135,14 @@ describe('admin links', () => {
 });
 
 describe('parseBookingView', () => {
+  it('accepts only real calendar dates', () => {
+    expect(isCalendarDate('2028-02-29')).toBe(true);
+    expect(isCalendarDate('2027-02-29')).toBe(false);
+    expect(isCalendarDate('2026-02-31')).toBe(false);
+    expect(isCalendarDate('2026-13-01')).toBe(false);
+    expect(isCalendarDate('2026-1-01')).toBe(false);
+  });
+
   it('refuses another module and accepts a missing date', () => {
     expect(parseBookingView(viewBody({ module: 'garbage' }))).toBeUndefined();
     expect(parseBookingView(viewBody({ move_date: null }))?.move_date).toBeNull();
@@ -142,10 +160,13 @@ describe('parseBookingViewClients', () => {
   };
 
   it('reads one entry per tenant', () => {
-    const configs = parseBookingViewClients({ AVORA_BOOKING_VIEW_CLIENTS: JSON.stringify([entry]) });
+    const configs = parseBookingViewClients(
+      { AVORA_BOOKING_VIEW_CLIENTS: JSON.stringify([entry]) },
+      () => 'secret',
+    );
 
     expect(configs.get(TENANT)).toEqual({ ...config, adminHosts: ['admin.example.test'] });
-    expect(parseBookingViewClients({}).size).toBe(0);
+    expect(parseBookingViewClients({}, () => 'secret').size).toBe(0);
   });
 
   it('refuses a malformed setting', () => {
@@ -156,9 +177,40 @@ describe('parseBookingViewClients', () => {
       JSON.stringify([{ ...entry, view_url: 'http://booking.example.test' }]),
       JSON.stringify([entry, entry]),
     ]) {
-      expect(() => parseBookingViewClients({ AVORA_BOOKING_VIEW_CLIENTS: value })).toThrow(
-        BookingViewConfigError,
-      );
+      expect(() =>
+        parseBookingViewClients({ AVORA_BOOKING_VIEW_CLIENTS: value }, () => 'secret'),
+      ).toThrow(BookingViewConfigError);
+    }
+  });
+
+  it('refuses admin_hosts that are not an array of host names', () => {
+    for (const adminHosts of ['admin.example.test', [1], [''], {}]) {
+      expect(() =>
+        parseBookingViewClients(
+          { AVORA_BOOKING_VIEW_CLIENTS: JSON.stringify([{ ...entry, admin_hosts: adminHosts }]) },
+          () => 'secret',
+        ),
+      ).toThrow('admin_hosts');
+    }
+  });
+
+  it('checks the client secret file at boot, without echoing it', () => {
+    const value = JSON.stringify([entry]);
+    const missing = () => {
+      throw new Error('ENOENT: secret-value-should-not-appear');
+    };
+
+    expect(() => parseBookingViewClients({ AVORA_BOOKING_VIEW_CLIENTS: value }, missing)).toThrow(
+      'client_secret_file is missing or unreadable',
+    );
+    expect(() => parseBookingViewClients({ AVORA_BOOKING_VIEW_CLIENTS: value }, () => '')).toThrow(
+      'client_secret_file is empty',
+    );
+
+    try {
+      parseBookingViewClients({ AVORA_BOOKING_VIEW_CLIENTS: value }, missing);
+    } catch (error) {
+      expect(String(error)).not.toContain('secret-value-should-not-appear');
     }
   });
 });

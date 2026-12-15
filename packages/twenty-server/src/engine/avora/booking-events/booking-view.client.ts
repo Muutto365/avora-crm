@@ -92,8 +92,36 @@ const requireHttpsUrl = (index: number, entry: Record<string, unknown>, key: str
 // [{"tenant_id", "view_url", "token_url", "client_id", "client_secret_file",
 // "admin_hosts": ["admin.example.com"]}]. Absent: no tenant has credentials.
 // Present but invalid: the server does not start.
+const readSecretFile = (path: string): string => readFileSync(path, 'utf8').trim();
+
+// The secret is checked at boot (it exists, is readable and is not empty)
+// and read again on every token renewal, so rotation needs no restart. Its
+// value is never logged or kept here.
+const assertSecretFile = (
+  index: number,
+  path: string,
+  readSecret: (path: string) => string,
+): void => {
+  let secret: string;
+
+  try {
+    secret = readSecret(path);
+  } catch {
+    throw new BookingViewConfigError(
+      `AVORA_BOOKING_VIEW_CLIENTS entry ${index}: client_secret_file is missing or unreadable`,
+    );
+  }
+
+  if (secret.length === 0) {
+    throw new BookingViewConfigError(
+      `AVORA_BOOKING_VIEW_CLIENTS entry ${index}: client_secret_file is empty`,
+    );
+  }
+};
+
 export const parseBookingViewClients = (
   env: Record<string, string | undefined>,
+  readSecret: (path: string) => string = readSecretFile,
 ): Map<string, BookingViewTenantConfig> => {
   const raw = env.AVORA_BOOKING_VIEW_CLIENTS?.trim();
   const configs = new Map<string, BookingViewTenantConfig>();
@@ -131,18 +159,28 @@ export const parseBookingViewClients = (
       throw new BookingViewConfigError(`AVORA_BOOKING_VIEW_CLIENTS lists tenant ${tenantId} twice`);
     }
 
-    const adminHosts = Array.isArray(entry.admin_hosts)
-      ? entry.admin_hosts.filter(
-          (host): host is string => typeof host === 'string' && host.length > 0,
-        )
-      : [];
+    const rawAdminHosts = entry.admin_hosts ?? [];
+
+    if (
+      !Array.isArray(rawAdminHosts) ||
+      !rawAdminHosts.every((host) => typeof host === 'string' && host.length > 0)
+    ) {
+      throw new BookingViewConfigError(
+        `AVORA_BOOKING_VIEW_CLIENTS entry ${index}: admin_hosts must be an array of host names`,
+      );
+    }
+
+    const adminHosts = rawAdminHosts as string[];
+    const clientSecretFile = requireString(index, entry, 'client_secret_file');
+
+    assertSecretFile(index, clientSecretFile, readSecret);
 
     configs.set(tenantId, {
       tenantId,
       viewUrl: requireHttpsUrl(index, entry, 'view_url'),
       tokenUrl: requireHttpsUrl(index, entry, 'token_url'),
       clientId: requireString(index, entry, 'client_id'),
-      clientSecretFile: requireString(index, entry, 'client_secret_file'),
+      clientSecretFile,
       adminHosts: adminHosts.map((host) => host.toLowerCase()),
     });
   });
@@ -183,6 +221,18 @@ export const allowedAdminUrl = (
   return url.toString();
 };
 
+// A real calendar date: Date.parse rolls 2026-02-31 over into March, so the
+// parsed date must give back the same year, month and day.
+export const isCalendarDate = (value: unknown): value is string => {
+  if (typeof value !== 'string' || !ISO_DATE_PATTERN.test(value)) {
+    return false;
+  }
+
+  const parsed = new Date(`${value}T00:00:00Z`);
+
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+
 // undefined: the view is malformed.
 export const parseBookingView = (body: unknown): BookingView | undefined => {
   if (!isRecord(body) || typeof body.booking !== 'string') {
@@ -195,13 +245,7 @@ export const parseBookingView = (body: unknown): BookingView | undefined => {
 
   const moveDate = body.move_date;
 
-  if (
-    moveDate !== null &&
-    moveDate !== undefined &&
-    (typeof moveDate !== 'string' ||
-      !ISO_DATE_PATTERN.test(moveDate) ||
-      Number.isNaN(Date.parse(moveDate)))
-  ) {
+  if (moveDate !== null && moveDate !== undefined && !isCalendarDate(moveDate)) {
     return undefined;
   }
 
@@ -258,8 +302,7 @@ export class BookingViewClient {
     private readonly config: BookingViewTenantConfig,
     private readonly fetchFunction: typeof fetch = fetch,
     private readonly now: () => number = Date.now,
-    private readonly readSecret: (path: string) => string = (path) =>
-      readFileSync(path, 'utf8').trim(),
+    private readonly readSecret: (path: string) => string = readSecretFile,
   ) {}
 
   async read(
@@ -293,6 +336,17 @@ export class BookingViewClient {
 
     if (response.status === 401) {
       this.token = undefined;
+    }
+
+    if (response.status === 403) {
+      // This server's client is not allowed to read the tenant's bookings:
+      // a setting to fix, not a reason to retry forever.
+      return {
+        ok: false,
+        retryable: false,
+        code: 'view_forbidden',
+        reason: 'view answered 403',
+      };
     }
 
     if (response.status === 404) {

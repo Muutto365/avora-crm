@@ -11,6 +11,8 @@ import {
   opportunityName,
   stableId,
   stageForStatus,
+  STATUS_CHANGING_EVENTS,
+  stripInvisible,
 } from 'src/engine/avora/booking-events/booking-event.util';
 import { type BookingView } from 'src/engine/avora/booking-events/booking-view.client';
 import { buildSystemAuthContext } from 'src/engine/twenty-orm/utils/build-system-auth-context.util';
@@ -35,9 +37,10 @@ const CREATED_BY = {
 };
 
 const MAXIMUM_NOTE_VALUE_LENGTH = 500;
-// Built from a string: a line or paragraph separator written into a
-// regular-expression literal ends the literal once transpiled.
-const CONTROL_CHARACTERS = new RegExp('[\\u0000-\\u001f\\u007f\\u2028\\u2029]+', 'g');
+// The stage booking derived, recorded in each note, so a later event that
+// derives the same stage leaves a person's manual change alone.
+const STAGE_MARKER = 'Booking stage';
+const STAGE_MARKER_PATTERN = new RegExp(`^${STAGE_MARKER}: ([A-Z_]+)$`, 'm');
 
 // A select field refuses a value it has no option for; PostgreSQL reports it
 // as an invalid enum input. Only that error falls back to a write without
@@ -57,18 +60,19 @@ export const isUnknownSelectOptionError = (error: unknown): boolean => {
 // View strings come from another service and, through it, from customers:
 // one line each, control characters removed, markdown inert, bounded.
 export const noteValue = (value: string): string =>
-  value
-    .replace(CONTROL_CHARACTERS, ' ')
+  stripInvisible(value)
     // Each value follows "Label: ", so line-start syntax (lists, headings)
     // cannot occur; inline syntax (links, emphasis, code, html) is escaped.
     .replace(/[\\`*_{}[\]()!|<>~]/g, (character) => `\\${character}`)
-    .trim()
+    // A bare URL must not become a link: break the scheme and www forms.
+    .replace(/([a-z][a-z0-9+.-]*):\/\//gi, '$1\\://')
+    .replace(/\bwww\./gi, (match) => `${match.slice(0, 3)}\\.`)
     .slice(0, MAXIMUM_NOTE_VALUE_LENGTH);
 
 // The name as the booking service holds it, split at the last space, as
 // the previous integration did.
 const splitName = (fullName: string | null) => {
-  const trimmed = (fullName ?? '').trim();
+  const trimmed = stripInvisible(fullName ?? '');
   const index = trimmed.lastIndexOf(' ');
 
   return index < 0
@@ -123,7 +127,11 @@ export const curatedFieldsToWrite = (
 
 // One line per fact, for the timeline: what the opportunity's own fields
 // cannot hold until the tenant's data model carries them.
-export const noteBody = (event: BookingEvent, view: BookingView): string => {
+export const noteBody = (
+  event: BookingEvent,
+  view: BookingView,
+  derivedStage?: string,
+): string => {
   const lines: string[] = [`Booking: ${noteValue(event.booking.reference)}`];
   const add = (label: string, value: string | null | undefined) => {
     if (isDefined(value) && value.trim().length > 0) {
@@ -159,6 +167,10 @@ export const noteBody = (event: BookingEvent, view: BookingView): string => {
   }
   add('Recorded by', event.actor);
   add('At', event.occurredAt);
+
+  if (isDefined(derivedStage)) {
+    lines.push(`${STAGE_MARKER}: ${derivedStage}`);
+  }
 
   return lines.join('\n');
 };
@@ -201,8 +213,12 @@ export class BookingCrmWriterService {
       return { opportunityId, personId, created: false, stageApplied: false };
     }
 
-    // From the booking's status now, never from the event's name.
-    const stage = stageForStatus(view.status);
+    // From the booking's status now, never from the event's name, and only
+    // for an event that changes the status: a reschedule or a completion
+    // leaves the stage as people keep it.
+    const stage = STATUS_CHANGING_EVENTS.has(event.name)
+      ? stageForStatus(view.status)
+      : undefined;
     const curated = curatedFieldsToWrite(existing ?? null, view, personId);
     let created = false;
     let stageApplied: boolean;
@@ -227,8 +243,15 @@ export class BookingCrmWriterService {
       );
       created = true;
     } else {
+      // The same stage as booking derived last time: a person may have moved
+      // the opportunity since, and only a real status change moves it again.
+      const previousStage = isDefined(stage)
+        ? await this.previousBookingStage(opportunityId)
+        : undefined;
       const stageToWrite =
-        isDefined(stage) && existing.stage !== stage ? stage : undefined;
+        isDefined(stage) && stage !== previousStage && existing.stage !== stage
+          ? stage
+          : undefined;
 
       stageApplied = isDefined(stage) && existing.stage === stage;
 
@@ -245,9 +268,38 @@ export class BookingCrmWriterService {
       }
     }
 
-    await this.addNote(event, view, opportunityId);
+    await this.addNote(event, view, opportunityId, stage);
 
     return { opportunityId, personId, created, stageApplied };
+  }
+
+  private async previousBookingStage(
+    opportunityId: string,
+  ): Promise<string | undefined> {
+    const noteTargetRepository = this.workspaceOrmManager.getRepository(
+      NoteTargetWorkspaceEntity,
+      { shouldBypassPermissionChecks: true },
+    );
+    const targets = await noteTargetRepository.find({
+      where: { targetOpportunityId: opportunityId },
+      relations: ['note'],
+      order: { createdAt: 'DESC' },
+      take: 50,
+    });
+
+    for (const target of targets) {
+      const markdown = (
+        target as { note?: { bodyV2?: { markdown?: unknown } | null } | null }
+      ).note?.bodyV2?.markdown;
+      const match =
+        typeof markdown === 'string' ? STAGE_MARKER_PATTERN.exec(markdown) : null;
+
+      if (match !== null) {
+        return match[1];
+      }
+    }
+
+    return undefined;
   }
 
   private async tryWithStage(
@@ -326,6 +378,7 @@ export class BookingCrmWriterService {
     event: BookingEvent,
     view: BookingView,
     opportunityId: string,
+    derivedStage: string | undefined,
   ): Promise<void> {
     const noteRepository = this.workspaceOrmManager.getRepository(
       NoteWorkspaceEntity,
@@ -342,7 +395,7 @@ export class BookingCrmWriterService {
       {
         id: noteId,
         title: NOTE_TITLE_FOR_EVENT[event.name],
-        bodyV2: { blocknote: null, markdown: noteBody(event, view) },
+        bodyV2: { blocknote: null, markdown: noteBody(event, view, derivedStage) },
         position: 0,
         createdBy: CREATED_BY,
       },

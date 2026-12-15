@@ -5,20 +5,42 @@ import { v5 } from 'uuid';
 // Contact details and the sales summary are read from the booking service
 // afterwards, with this server's own token (booking-view.client.ts).
 
-export const DEFAULT_BOOKING_EVENT_TYPE_PREFIX = 'fi.muutto365.booking.booking.';
+export class BookingEventConfigError extends Error {}
 
-// The producer's type namespace is configurable, so another operator's
-// booking service can publish under its own.
+const TYPE_PREFIX_PATTERN = /^[a-z0-9_-]+(\.[a-z0-9_-]+)*\.$/;
+
+// The producer's type namespace (for example `com.example.booking.booking.`):
+// an operator setting, required, with no default in code.
 export const readBookingEventTypePrefix = (
   env: Record<string, string | undefined>,
 ): string => {
   const configured = env.AVORA_BOOKING_EVENT_TYPE_PREFIX?.trim();
 
-  return configured !== undefined && /^[a-z0-9_.-]+\.$/.test(configured)
-    ? configured
-    : DEFAULT_BOOKING_EVENT_TYPE_PREFIX;
+  if (configured === undefined || configured.length === 0) {
+    throw new BookingEventConfigError('AVORA_BOOKING_EVENT_TYPE_PREFIX is required');
+  }
+
+  if (!TYPE_PREFIX_PATTERN.test(configured)) {
+    throw new BookingEventConfigError(
+      'AVORA_BOOKING_EVENT_TYPE_PREFIX must be dot-separated lowercase segments ending in a dot',
+    );
+  }
+
+  return configured;
 };
-export const BOOKING_EVENT_SOURCE = '/booking';
+
+// Characters that change how text reads without being visible: C0 and C1
+// controls, DEL, line and paragraph separators, bidirectional controls and
+// zero-width characters. Built from a string of escapes: a raw separator in
+// a regular-expression literal ends the literal once transpiled.
+export const INVISIBLE_CHARACTERS = new RegExp(
+  '[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069\\ufeff]+',
+  'g',
+);
+
+export const stripInvisible = (value: string): string =>
+  value.replace(INVISIBLE_CHARACTERS, ' ').replace(/ {2,}/g, ' ').trim();
+
 export const MAXIMUM_EVENT_BYTES = 64 * 1024;
 
 export const BOOKING_MODULES = ['moving', 'removal'] as const;
@@ -98,7 +120,7 @@ const isBookingEventName = (value: string): value is BookingEventName =>
 // this server more than it acts on; a malformed one is refused.
 export const parseBookingEvent = (
   document: unknown,
-  typePrefix: string = DEFAULT_BOOKING_EVENT_TYPE_PREFIX,
+  typePrefix: string,
 ): ParsedEvent => {
   if (!isRecord(document)) {
     return { kind: 'invalid', reason: 'not a JSON object' };
@@ -190,6 +212,19 @@ const STAGE_FOR_STATUS: Record<string, string> = {
   dropped: 'LOST',
 };
 
+// Events that change the booking's status. Only these re-apply the stage:
+// a reschedule or a completion leaves a person's stage alone.
+export const STATUS_CHANGING_EVENTS: ReadonlySet<BookingEventName> = new Set([
+  'reserved',
+  'created',
+  'confirmed',
+  'review_requested',
+  'call_requested',
+  'cancelled',
+  'no_show',
+  'dropped',
+]);
+
 export const stageForStatus = (status: string | null): string | undefined =>
   status !== null && Object.prototype.hasOwnProperty.call(STAGE_FOR_STATUS, status)
     ? STAGE_FOR_STATUS[status]
@@ -218,7 +253,7 @@ export const opportunityName = (
   date: string | null,
   customerName: string | null,
 ): string =>
-  [MODULE_LABEL[module], date, customerName]
+  [MODULE_LABEL[module], date, customerName === null ? null : stripInvisible(customerName)]
     .filter((part): part is string => typeof part === 'string' && part.length > 0)
     .join(' – ')
     .slice(0, 200);

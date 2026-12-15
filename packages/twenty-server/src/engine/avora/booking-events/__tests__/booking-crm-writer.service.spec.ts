@@ -59,6 +59,7 @@ const makeView = (overrides: Partial<BookingView> = {}): BookingView => ({
 });
 
 type FakeRepository = {
+  find: jest.Mock;
   findOne: jest.Mock;
   insert: jest.Mock;
   update: jest.Mock;
@@ -66,6 +67,7 @@ type FakeRepository = {
 };
 
 const fakeRepository = (): FakeRepository => ({
+  find: jest.fn().mockResolvedValue([]),
   findOne: jest.fn().mockResolvedValue(null),
   insert: jest.fn().mockResolvedValue({ raw: [] }),
   update: jest.fn().mockResolvedValue({ affected: 1 }),
@@ -91,11 +93,31 @@ const setUp = () => {
     },
   );
 
+  // Notes in memory too, newest first, as the writer reads them back.
+  const notes = fakeRepository();
+  const noteTargets = fakeRepository();
+  const noteBodies = new Map<string, string>();
+  const targets: { noteId: string }[] = [];
+
+  notes.insert.mockImplementation(async (note: { id: string; bodyV2: { markdown: string } }) => {
+    noteBodies.set(note.id, note.bodyV2.markdown);
+
+    return { raw: [] };
+  });
+  noteTargets.insert.mockImplementation(async (target: { noteId: string }) => {
+    targets.unshift(target);
+
+    return { raw: [] };
+  });
+  noteTargets.find.mockImplementation(async () =>
+    targets.map((target) => ({ note: { bodyV2: { markdown: noteBodies.get(target.noteId) } } })),
+  );
+
   const repositories = new Map<unknown, FakeRepository>([
     [PersonWorkspaceEntity, fakeRepository()],
     [OpportunityWorkspaceEntity, opportunities],
-    [NoteWorkspaceEntity, fakeRepository()],
-    [NoteTargetWorkspaceEntity, fakeRepository()],
+    [NoteWorkspaceEntity, notes],
+    [NoteTargetWorkspaceEntity, noteTargets],
   ]);
   const manager = {
     executeInWorkspaceContext: jest.fn(async (work: () => unknown) => work()),
@@ -245,6 +267,36 @@ describe('BookingCrmWriterService', () => {
     expect(repository(OpportunityWorkspaceEntity).insert).toHaveBeenCalledTimes(1);
   });
 
+  it('re-applies the stage only on an event that changes the status', async () => {
+    const { writer, stored } = setUp();
+
+    await writer.write(WORKSPACE_ID, bookingEvent('created'), makeView({ status: 'confirmed' }));
+    // A person moves the opportunity on.
+    stored.record = { ...(stored.record ?? {}), stage: 'PROPOSAL' };
+    await writer.write(WORKSPACE_ID, bookingEvent('rescheduled', '0193a5b2-0000-7000-8000-000000000004'),
+      makeView({ status: 'confirmed' }));
+    await writer.write(WORKSPACE_ID, bookingEvent('completed', '0193a5b2-0000-7000-8000-000000000005'),
+      makeView({ status: 'completed' }));
+
+    expect(stored.record?.stage).toBe('PROPOSAL');
+  });
+
+  it("keeps a person's stage when booking derives the same stage as last time", async () => {
+    const { writer, stored } = setUp();
+
+    await writer.write(WORKSPACE_ID, bookingEvent('created'), makeView({ status: 'confirmed' }));
+    stored.record = { ...(stored.record ?? {}), stage: 'PROPOSAL' };
+    // Confirmed again (a removal's confirmation): still CUSTOMER, as last time.
+    await writer.write(WORKSPACE_ID, bookingEvent('confirmed', '0193a5b2-0000-7000-8000-000000000006'),
+      makeView({ status: 'confirmed' }));
+    expect(stored.record?.stage).toBe('PROPOSAL');
+
+    // A real status change moves it.
+    await writer.write(WORKSPACE_ID, bookingEvent('cancelled', '0193a5b2-0000-7000-8000-000000000007'),
+      makeView({ status: 'cancelled' }));
+    expect(stored.record?.stage).toBe('FOLLOW_UP');
+  });
+
   it('leaves an opportunity a person deleted alone', async () => {
     const { writer, repository, stored } = setUp();
 
@@ -276,8 +328,19 @@ describe('notes', () => {
     );
 
     expect(body.split('\n').filter((line) => line.startsWith('Status:'))).toHaveLength(1);
-    expect(body).toContain('\\[click\\]\\(https://evil');
+    expect(body).toContain('\\[click\\]\\(https\\://evil');
+    expect(body).not.toMatch(/https:\/\/evil/);
     expect(body).toContain('\\<img src=x\\>');
+  });
+
+  it('break bare links', () => {
+    expect(noteValue('see https://evil.example and www.evil.example')).toBe(
+      'see https\\://evil.example and www\\.evil.example',
+    );
+  });
+
+  it('strip invisible characters from values', () => {
+    expect(noteValue('Testi\u202eAsiakas\u200b')).toBe('Testi Asiakas');
   });
 
   it('escape markdown and bound each value', () => {

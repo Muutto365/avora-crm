@@ -6,9 +6,11 @@ import {
   parseBookingEvent,
   parseBookingReference,
   readBookingEventTypePrefix,
+  stripInvisible,
   stageForStatus,
 } from 'src/engine/avora/booking-events/booking-event.util';
 
+const PREFIX = 'com.example.booking.booking.';
 const TENANT = '1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
 const BOOKING = `booking:${TENANT}:booking/moving/22222222-2222-2222-2222-222222222222`;
 
@@ -16,7 +18,7 @@ const event = (overrides: Record<string, unknown> = {}) => ({
   specversion: '1.0',
   id: '0193a5b2-7c41-7d10-8e2f-4a5b6c7d8e9f',
   source: '/booking',
-  type: 'fi.muutto365.booking.booking.created',
+  type: 'com.example.booking.booking.created',
   subject: BOOKING,
   time: '2026-12-15T10:30:00Z',
   datacontenttype: 'application/json',
@@ -32,7 +34,7 @@ const event = (overrides: Record<string, unknown> = {}) => ({
 
 describe('parseBookingEvent', () => {
   it('reads a booking event', () => {
-    expect(parseBookingEvent(event())).toEqual({
+    expect(parseBookingEvent(event(), PREFIX)).toEqual({
       kind: 'booking',
       event: {
         id: '0193a5b2-7c41-7d10-8e2f-4a5b6c7d8e9f',
@@ -50,15 +52,15 @@ describe('parseBookingEvent', () => {
   });
 
   it('ignores other sources and booking events it does not act on', () => {
-    expect(parseBookingEvent(event({ source: '/other' })).kind).toBe('ignored');
+    expect(parseBookingEvent(event({ source: '/other' }), PREFIX).kind).toBe('ignored');
     expect(
-      parseBookingEvent(event({ type: 'fi.muutto365.booking.booking.something_new' })).kind,
+      parseBookingEvent(event({ type: 'com.example.booking.booking.something_new' }), PREFIX).kind,
     ).toBe('ignored');
   });
 
   it('refuses a subject of another tenant than tenantid', () => {
     expect(
-      parseBookingEvent(event({ tenantid: '0b6f7c3e-2a59-4d8e-9a43-1f2e3d4c5b6a' })),
+      parseBookingEvent(event({ tenantid: '0b6f7c3e-2a59-4d8e-9a43-1f2e3d4c5b6a' }), PREFIX),
     ).toEqual({ kind: 'invalid', reason: 'tenantid does not match the subject' });
   });
 
@@ -76,9 +78,9 @@ describe('parseBookingEvent', () => {
       { data: { booking: BOOKING, occurred_at: 'soon', actor: 'system:booking' } },
       { data: { booking: BOOKING, occurred_at: '2026-12-15T10:29:58Z', actor: 'me' } },
     ]) {
-      expect(parseBookingEvent(event(overrides)).kind).toBe('invalid');
+      expect(parseBookingEvent(event(overrides), PREFIX).kind).toBe('invalid');
     }
-    expect(parseBookingEvent('text').kind).toBe('invalid');
+    expect(parseBookingEvent('text', PREFIX).kind).toBe('invalid');
   });
 
   it('reads removal references', () => {
@@ -130,22 +132,35 @@ describe('the opportunity of a booking', () => {
 });
 
 describe('the event type prefix', () => {
-  it('defaults to the booking service namespace and can be configured', () => {
-    expect(readBookingEventTypePrefix({})).toBe('fi.muutto365.booking.booking.');
-    expect(
-      readBookingEventTypePrefix({ AVORA_BOOKING_EVENT_TYPE_PREFIX: 'com.example.booking.booking.' }),
-    ).toBe('com.example.booking.booking.');
-    // Without the trailing dot it is not a prefix, so the default stays.
-    expect(readBookingEventTypePrefix({ AVORA_BOOKING_EVENT_TYPE_PREFIX: 'com.example' })).toBe(
-      'fi.muutto365.booking.booking.',
-    );
+  it('is required and must be a dotted prefix, with no default', () => {
+    expect(() => readBookingEventTypePrefix({})).toThrow('is required');
+    expect(() => readBookingEventTypePrefix({ AVORA_BOOKING_EVENT_TYPE_PREFIX: 'com.example' })).toThrow();
+    expect(() => readBookingEventTypePrefix({ AVORA_BOOKING_EVENT_TYPE_PREFIX: 'Com.Example.' })).toThrow();
+    expect(readBookingEventTypePrefix({ AVORA_BOOKING_EVENT_TYPE_PREFIX: PREFIX })).toBe(PREFIX);
   });
 
-  it('reads events under a configured prefix', () => {
-    expect(
-      parseBookingEvent(event({ type: 'com.example.booking.booking.created' }), 'com.example.booking.booking.')
-        .kind,
-    ).toBe('booking');
-    expect(parseBookingEvent(event(), 'com.example.booking.booking.').kind).toBe('ignored');
+  it('reads only events under the configured prefix', () => {
+    expect(parseBookingEvent(event(), 'org.example.other.booking.').kind).toBe('ignored');
+  });
+});
+
+describe('invisible characters', () => {
+  // Written as escapes: no raw control or formatting character in source.
+  it.each([
+    ['C0 controls', '\u0000\u0007\u001f'],
+    ['DEL and C1 controls', '\u007f\u0085\u009f'],
+    ['line and paragraph separators', '\u2028\u2029'],
+    ['bidi embeddings and overrides', '\u202a\u202b\u202c\u202d\u202e'],
+    ['bidi isolates', '\u2066\u2067\u2068\u2069'],
+    ['directional marks', '\u200e\u200f\u061c'],
+    ['zero-width characters', '\u200b\u200c\u200d\ufeff'],
+  ])('strips %s', (_label, characters) => {
+    expect(stripInvisible(`Testi${characters}Asiakas`)).toBe('Testi Asiakas');
+  });
+
+  it('are stripped from the customer name in the opportunity name', () => {
+    expect(opportunityName('moving', '2027-03-01', 'Testi\u202eAsiakas\u200b')).toBe(
+      'Moving – 2027-03-01 – Testi Asiakas',
+    );
   });
 });

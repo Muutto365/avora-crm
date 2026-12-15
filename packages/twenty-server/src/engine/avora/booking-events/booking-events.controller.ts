@@ -48,14 +48,18 @@ import { PublicEndpointGuard } from 'src/engine/guards/public-endpoint.guard';
 // malformed setting stops the server at boot.
 @Injectable()
 export class BookingEventsSettings {
+  readonly producers = parseEventProducers(process.env);
   readonly verifier = new ServiceTokenVerifier(
     parseOidcBearerConfig(process.env),
-    parseEventProducers(process.env),
+    this.producers,
   );
   readonly viewClients = new BookingViewClients(
     parseBookingViewClients(process.env),
   );
-  readonly typePrefix = readBookingEventTypePrefix(process.env);
+  // Required once a producer is listed. With none, every caller is refused
+  // before it would be read.
+  readonly typePrefix: string | undefined =
+    this.producers.length > 0 ? readBookingEventTypePrefix(process.env) : undefined;
 }
 
 const tooLarge = () =>
@@ -155,10 +159,13 @@ export class BookingEventsController {
         : new UnauthorizedException();
     }
 
-    const parsed = parseBookingEvent(
-      await readEventBody(request),
-      this.settings.typePrefix,
-    );
+    const typePrefix = this.settings.typePrefix;
+
+    if (!isDefined(typePrefix)) {
+      throw new ForbiddenException();
+    }
+
+    const parsed = parseBookingEvent(await readEventBody(request), typePrefix);
 
     if (parsed.kind === 'invalid') {
       throw new BadRequestException(`invalid_event: ${parsed.reason}`);
