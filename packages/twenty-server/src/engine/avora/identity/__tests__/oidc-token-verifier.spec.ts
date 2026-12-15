@@ -197,6 +197,21 @@ describe('OidcTokenVerifier', () => {
     ['a token not valid yet', () => sign(baseClaims({ nbf: NOW / 1000 + 600 }))],
     ['a token without expiry', () => sign(baseClaims({ exp: undefined }))],
     ['an unbound issuer', () => sign(baseClaims({ iss: 'https://id.example.test/other' }))],
+    [
+      'a service account (both marks)',
+      () =>
+        sign(
+          baseClaims({
+            client_id: 'staff-client',
+            preferred_username: 'service-account-staff-client',
+          }),
+        ),
+    ],
+    ['a token with a client_id mark only', () => sign(baseClaims({ client_id: 'staff-client' }))],
+    [
+      'a token with a service-account username only',
+      () => sign(baseClaims({ preferred_username: 'service-account-staff-client' })),
+    ],
     ['a key of another bound issuer', () => sign(baseClaims(), orgKey)],
     ['an audience without this application', () => sign(baseClaims({ aud: 'account' }))],
     ['a client not on the allowlist', () => sign(baseClaims({ azp: 'other-client' }))],
