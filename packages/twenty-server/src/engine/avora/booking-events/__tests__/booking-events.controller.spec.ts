@@ -9,7 +9,11 @@ import {
   type BookingEventsSettings,
   readEventBody,
 } from 'src/engine/avora/booking-events/booking-events.controller';
-import { type BookingViewResult } from 'src/engine/avora/booking-events/booking-view.client';
+import {
+  type BookingViewResult,
+  type LeadView,
+  type LeadViewResult,
+} from 'src/engine/avora/booking-events/booking-view.client';
 import { type ServiceVerificationResult } from 'src/engine/avora/booking-events/service-token.verifier';
 import { type WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
 
@@ -17,6 +21,39 @@ const TENANT_A = '1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
 const TENANT_B = '7a8b9c0d-1e2f-4a3b-9c5d-6e7f8a9b0c1d';
 const BOOKING_ID = '22222222-2222-2222-2222-222222222222';
 const reference = (tenant: string) => `booking:${tenant}:booking/moving/${BOOKING_ID}`;
+const LEAD_ID = '3f0c7a52-9d1e-4b6a-8c2f-5e7d9a1b4c30';
+const leadReference = (tenant: string) => `booking:${tenant}:lead/moving/${LEAD_ID}`;
+
+const leadEventBody = (tenant = TENANT_A) => ({
+  specversion: '1.0',
+  id: '0193a5b2-0000-7000-8000-000000000020',
+  source: '/booking',
+  type: 'com.example.booking.lead.agreement_opened',
+  subject: leadReference(tenant),
+  time: '2026-12-15T10:30:00Z',
+  datacontenttype: 'application/json',
+  tenantid: tenant,
+  data: {
+    lead: leadReference(tenant),
+    module: 'moving',
+    occurred_at: '2026-12-15T10:29:58Z',
+    actor: 'system:booking/funnel',
+  },
+});
+
+const leadView = (lead = leadReference(TENANT_A)): LeadView => ({
+  lead,
+  module: 'moving',
+  status: 'open',
+  booking: null,
+  contact: { name: 'Testi', email: 'testi@example.test', phone: null },
+  move_date: '2027-03-01',
+  quoted_price: null,
+  route: null,
+  size: null,
+  has_additional_details: null,
+  open_count: 1,
+});
 
 const event = (tenant = TENANT_A) => ({
   specversion: '1.0',
@@ -49,6 +86,7 @@ const view = (booking = reference(TENANT_A)) => ({
   source: null,
   cancellation_reason: null,
   admin_url: null,
+  lead: null,
 });
 
 // null: no Authorization header (undefined would take the default).
@@ -65,14 +103,25 @@ const setUp = ({
   hasViewClient = true,
   workspace = { id: 'workspace-a' },
   writerError,
+  leadViewResult = { ok: true, view: leadView() },
+  leadTypePrefix = 'com.example.booking.lead.',
 }: {
   verification?: ServiceVerificationResult;
   viewResult?: BookingViewResult;
   hasViewClient?: boolean;
   workspace?: { id: string } | null;
   writerError?: Error;
+  leadViewResult?: LeadViewResult;
+  leadTypePrefix?: string;
 } = {}) => {
   const read = jest.fn().mockResolvedValue(viewResult);
+  const readLead = jest.fn().mockResolvedValue(leadViewResult);
+  const writeLead = jest.fn().mockResolvedValue({
+    opportunityId: 'opportunity-lead',
+    personId: null,
+    created: true,
+    stageApplied: true,
+  });
   const write = writerError
     ? jest.fn().mockRejectedValue(writerError)
     : jest.fn().mockResolvedValue({
@@ -83,18 +132,19 @@ const setUp = ({
       });
   const settings = {
     verifier: { verify: jest.fn().mockResolvedValue(verification) },
-    viewClients: { forTenant: jest.fn(() => (hasViewClient ? { read } : undefined)) },
+    viewClients: { forTenant: jest.fn(() => (hasViewClient ? { read, readLead } : undefined)) },
     typePrefix: 'com.example.booking.booking.',
+    leadTypePrefix,
   } as unknown as BookingEventsSettings;
   const findOne = jest.fn().mockResolvedValue(workspace);
   const controller = new BookingEventsController(
     { findOne } as unknown as Repository<WorkspaceEntity>,
-    { write } as unknown as BookingCrmWriterService,
+    { write, writeLead } as unknown as BookingCrmWriterService,
     settings,
   );
   const response = { status: jest.fn() } as unknown as Response;
 
-  return { controller, response, read, write, findOne, settings };
+  return { controller, response, read, write, findOne, settings, readLead, writeLead };
 };
 
 describe('BookingEventsController', () => {
@@ -196,6 +246,65 @@ describe('BookingEventsController', () => {
     const unprovisioned = setUp({ workspace: null });
 
     await expect(unprovisioned.controller.receive(request(event()), unprovisioned.response)).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe('BookingEventsController and leads', () => {
+  it('writes a lead event of the caller’s tenant from the lead view', async () => {
+    const { controller, response, readLead, writeLead, write } = setUp();
+
+    await expect(controller.receive(request(leadEventBody()), response)).resolves.toMatchObject({
+      status: 'written',
+      opportunity_id: 'opportunity-lead',
+    });
+    expect(readLead).toHaveBeenCalledWith('moving', LEAD_ID);
+    expect(writeLead).toHaveBeenCalledWith('workspace-a', expect.anything(), leadView());
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('refuses a lead of tenant B, and a view of another lead (lead_mismatch)', async () => {
+    const other = setUp();
+
+    await expect(other.controller.receive(request(leadEventBody(TENANT_B)), other.response)).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(other.readLead).not.toHaveBeenCalled();
+
+    const mismatch = setUp({
+      leadViewResult: {
+        ok: true,
+        view: leadView(`booking:${TENANT_A}:lead/moving/0193a5b2-0000-7000-8000-0000000000ff`),
+      },
+    });
+
+    await expect(mismatch.controller.receive(request(leadEventBody()), mismatch.response)).rejects.toMatchObject({
+      status: 422,
+    });
+    expect(mismatch.writeLead).not.toHaveBeenCalled();
+  });
+
+  it('answers 422 for a final lead view error and 503 for a retryable one', async () => {
+    const final = setUp({
+      leadViewResult: { ok: false, retryable: false, code: 'no_lead_view_for_tenant', reason: 'x' },
+    });
+
+    await expect(final.controller.receive(request(leadEventBody()), final.response)).rejects.toMatchObject({
+      status: 422,
+    });
+
+    const retry = setUp({ leadViewResult: { ok: false, retryable: true, reason: 'unreachable' } });
+
+    await expect(retry.controller.receive(request(leadEventBody()), retry.response)).rejects.toMatchObject({
+      status: 503,
+    });
+  });
+
+  it('acknowledges and drops lead events while no lead prefix is configured', async () => {
+    const { controller, response, readLead } = setUp({ leadTypePrefix: undefined });
+
+    await expect(controller.receive(request(leadEventBody()), response)).resolves.toEqual({ status: 'ignored' });
+    expect(response.status).toHaveBeenCalledWith(202);
+    expect(readLead).not.toHaveBeenCalled();
   });
 });
 

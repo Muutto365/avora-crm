@@ -6,15 +6,25 @@ import { v4 } from 'uuid';
 
 import {
   type BookingEvent,
+  type BookingModule,
+  LEAD_OPEN_STAGE,
+  type LeadEvent,
   NOTE_TITLE_FOR_EVENT,
+  NOTE_TITLE_FOR_LEAD_EVENT,
   opportunityIdForBooking,
+  opportunityIdForLead,
   opportunityName,
+  parseBookingReference,
+  parseLeadReference,
   stableId,
   stageForStatus,
   STATUS_CHANGING_EVENTS,
   stripInvisible,
 } from 'src/engine/avora/booking-events/booking-event.util';
-import { type BookingView } from 'src/engine/avora/booking-events/booking-view.client';
+import {
+  type BookingView,
+  type LeadView,
+} from 'src/engine/avora/booking-events/booking-view.client';
 import { buildSystemAuthContext } from 'src/engine/twenty-orm/utils/build-system-auth-context.util';
 import { WorkspaceOrmManager } from 'src/engine/twenty-orm/workspace-orm.manager';
 import { NoteTargetWorkspaceEntity } from 'src/modules/note/standard-objects/note-target.workspace-entity';
@@ -80,7 +90,12 @@ const splitName = (fullName: string | null) => {
     : { firstName: trimmed.slice(0, index), lastName: trimmed.slice(index + 1) };
 };
 
-const amountMicros = (view: BookingView) => {
+// What a booking view and a lead view share: the contact and the deal.
+type DealView = Pick<BookingView, 'quoted_price' | 'move_date'> & {
+  contact: { name: string | null; email: string | null; phone: string | null };
+};
+
+const amountMicros = (view: DealView) => {
   if (view.quoted_price === null) {
     return null;
   }
@@ -104,7 +119,7 @@ const isAmountEmpty = (amount: unknown): boolean =>
 // missing value never clears one.
 export const curatedFieldsToWrite = (
   existing: Partial<OpportunityWorkspaceEntity> | null,
-  view: BookingView,
+  view: DealView,
   personId: string | null,
 ): Record<string, unknown> => {
   const fields: Record<string, unknown> = {};
@@ -165,6 +180,7 @@ export const noteBody = (
   if (isDefined(view.admin_url)) {
     lines.push(`Details: <${view.admin_url}>`);
   }
+  add('Lead', view.lead);
   add('Recorded by', event.actor);
   add('At', event.occurredAt);
 
@@ -173,6 +189,58 @@ export const noteBody = (
   }
 
   return lines.join('\n');
+};
+
+export const leadNoteBody = (
+  event: LeadEvent,
+  view: LeadView,
+  derivedStage?: string,
+): string => {
+  const lines: string[] = [`Lead: ${noteValue(event.lead.reference)}`];
+  const add = (label: string, value: string | null | undefined) => {
+    if (isDefined(value) && value.trim().length > 0) {
+      lines.push(`${label}: ${noteValue(value)}`);
+    }
+  };
+
+  add('Status', view.status);
+  add('Date', view.move_date);
+
+  if (view.route !== null) {
+    add('Route', `${view.route.from_city ?? '?'} → ${view.route.to_city ?? '?'}`);
+  }
+
+  add('Size', view.size);
+
+  if (view.has_additional_details !== null) {
+    add('Additional details', view.has_additional_details ? 'yes' : 'no');
+  }
+
+  if (view.open_count !== null) {
+    add('Opened', String(view.open_count));
+  }
+
+  add('Booking', view.booking);
+  add('Recorded by', event.actor);
+  add('At', event.occurredAt);
+
+  if (isDefined(derivedStage)) {
+    lines.push(`${STAGE_MARKER}: ${derivedStage}`);
+  }
+
+  return lines.join('\n');
+};
+
+// What one event writes to one opportunity.
+type OpportunityWrite = {
+  opportunityId: string;
+  module: BookingModule;
+  view: DealView;
+  // undefined: this event leaves the stage alone.
+  stage: string | undefined;
+  noteId: string;
+  noteTitle: string;
+  noteBody: (derivedStage: string | undefined) => string;
 };
 
 @Injectable()
@@ -192,19 +260,114 @@ export class BookingCrmWriterService {
     );
   }
 
+  async writeLead(
+    workspaceId: string,
+    event: LeadEvent,
+    view: LeadView,
+  ): Promise<BookingWriteResult> {
+    return this.workspaceOrmManager.executeInWorkspaceContext(
+      async () => this.writeLeadInWorkspace(event, view),
+      buildSystemAuthContext(workspaceId),
+    );
+  }
+
+  private opportunities() {
+    return this.workspaceOrmManager.getRepository(OpportunityWorkspaceEntity, {
+      shouldBypassPermissionChecks: true,
+    });
+  }
+
+  private findOpportunity(id: string) {
+    return this.opportunities().findOne({ where: { id }, withDeleted: true });
+  }
+
+  // The opportunity a booking event writes to. The booking's own, if it has
+  // one; otherwise the lead's it converted from (found or to be created), so
+  // a lead and its booking stay one record; otherwise the booking's own.
+  private async opportunityForBooking(
+    event: BookingEvent,
+    view: BookingView,
+  ): Promise<string> {
+    const bookingOpportunityId = opportunityIdForBooking(event.booking.reference);
+    const lead = parseLeadReference(view.lead ?? event.lead?.reference);
+
+    if (
+      !isDefined(lead) ||
+      lead.tenantId !== event.booking.tenantId ||
+      lead.module !== event.booking.module
+    ) {
+      return bookingOpportunityId;
+    }
+
+    const own = await this.findOpportunity(bookingOpportunityId);
+
+    return isDefined(own) ? bookingOpportunityId : opportunityIdForLead(lead.reference);
+  }
+
   private async writeInWorkspace(
     event: BookingEvent,
     view: BookingView,
   ): Promise<BookingWriteResult> {
-    const opportunityRepository = this.workspaceOrmManager.getRepository(
-      OpportunityWorkspaceEntity,
-      { shouldBypassPermissionChecks: true },
-    );
-    const opportunityId = opportunityIdForBooking(event.booking.reference);
-    const existing = await opportunityRepository.findOne({
-      where: { id: opportunityId },
-      withDeleted: true,
+    // From the booking's status now, never from the event's name, and only
+    // for an event that changes the status: a reschedule or a completion
+    // leaves the stage as people keep it.
+    const stage = STATUS_CHANGING_EVENTS.has(event.name)
+      ? stageForStatus(view.status)
+      : undefined;
+    // One note per event: a redelivered event finds its note already there.
+    const noteId = stableId(`${event.booking.reference}#${event.id}`);
+
+    return this.writeOpportunity({
+      opportunityId: await this.opportunityForBooking(event, view),
+      module: event.booking.module,
+      view,
+      stage,
+      noteId,
+      noteTitle: NOTE_TITLE_FOR_EVENT[event.name],
+      noteBody: (derivedStage) => noteBody(event, view, derivedStage),
     });
+  }
+
+  private async writeLeadInWorkspace(
+    event: LeadEvent,
+    view: LeadView,
+  ): Promise<BookingWriteResult> {
+    let opportunityId = opportunityIdForLead(event.lead.reference);
+    const converted = parseBookingReference(view.booking);
+
+    // A lead whose booking already has an opportunity of its own (the
+    // booking came first): the lead's events go there, never to a second one.
+    if (
+      isDefined(converted) &&
+      converted.tenantId === event.lead.tenantId &&
+      !isDefined(await this.findOpportunity(opportunityId))
+    ) {
+      const bookingOpportunityId = opportunityIdForBooking(converted.reference);
+
+      if (isDefined(await this.findOpportunity(bookingOpportunityId))) {
+        opportunityId = bookingOpportunityId;
+      }
+    }
+
+    return this.writeOpportunity({
+      opportunityId,
+      module: event.lead.module,
+      view,
+      // An open lead is a quote sent; a converted one leaves the stage to its
+      // booking's events.
+      stage: view.status === 'open' ? LEAD_OPEN_STAGE : undefined,
+      noteId: stableId(`${event.lead.reference}#${event.id}`),
+      noteTitle: NOTE_TITLE_FOR_LEAD_EVENT[event.name],
+      noteBody: (derivedStage) => leadNoteBody(event, view, derivedStage),
+    });
+  }
+
+  private async writeOpportunity(
+    write: OpportunityWrite,
+  ): Promise<BookingWriteResult> {
+    const { opportunityId, view, stage } = write;
+    const opportunityRepository = this.opportunities();
+    const existing = await this.findOpportunity(opportunityId);
 
     // A person deleted this opportunity: the booking keeps its history, but
     // nothing is put back here, and no Person is created for it either.
@@ -218,13 +381,6 @@ export class BookingCrmWriterService {
     }
 
     const personId = await this.ensurePerson(view);
-
-    // From the booking's status now, never from the event's name, and only
-    // for an event that changes the status: a reschedule or a completion
-    // leaves the stage as people keep it.
-    const stage = STATUS_CHANGING_EVENTS.has(event.name)
-      ? stageForStatus(view.status)
-      : undefined;
     const curated = curatedFieldsToWrite(existing ?? null, view, personId);
     let created = false;
     let stageApplied: boolean;
@@ -234,11 +390,7 @@ export class BookingCrmWriterService {
         ((await opportunityRepository.maximum('position', undefined)) ?? 0) + 1;
       const record = {
         id: opportunityId,
-        name: opportunityName(
-          event.booking.module,
-          view.move_date,
-          view.contact.name,
-        ),
+        name: opportunityName(write.module, view.move_date, view.contact.name),
         position,
         createdBy: CREATED_BY,
         ...curated,
@@ -274,7 +426,7 @@ export class BookingCrmWriterService {
       }
     }
 
-    await this.addNote(event, view, opportunityId, stage);
+    await this.addNote(write, stage);
 
     return { opportunityId, personId, created, stageApplied };
   }
@@ -334,7 +486,7 @@ export class BookingCrmWriterService {
     }
   }
 
-  private async ensurePerson(view: BookingView): Promise<string | null> {
+  private async ensurePerson(view: DealView): Promise<string | null> {
     const email = view.contact.email?.trim().toLowerCase();
 
     if (!isDefined(email) || email.length === 0) {
@@ -392,9 +544,7 @@ export class BookingCrmWriterService {
   }
 
   private async addNote(
-    event: BookingEvent,
-    view: BookingView,
-    opportunityId: string,
+    write: OpportunityWrite,
     derivedStage: string | undefined,
   ): Promise<void> {
     const noteRepository = this.workspaceOrmManager.getRepository(
@@ -405,14 +555,13 @@ export class BookingCrmWriterService {
       NoteTargetWorkspaceEntity,
       { shouldBypassPermissionChecks: true },
     );
-    // One note per event: a redelivered event finds its note already there.
-    const noteId = stableId(`${event.booking.reference}#${event.id}`);
+    const { noteId, opportunityId } = write;
 
     await noteRepository.insert(
       {
         id: noteId,
-        title: NOTE_TITLE_FOR_EVENT[event.name],
-        bodyV2: { blocknote: null, markdown: noteBody(event, view, derivedStage) },
+        title: write.noteTitle,
+        bodyV2: { blocknote: null, markdown: write.noteBody(derivedStage) },
         position: 0,
         createdBy: CREATED_BY,
       },

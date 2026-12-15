@@ -28,11 +28,14 @@ import {
   type BookingWriteResult,
 } from 'src/engine/avora/booking-events/booking-crm-writer.service';
 import {
+  type LeadEvent,
   MAXIMUM_EVENT_BYTES,
   parseBookingEvent,
   readBookingEventTypePrefix,
+  readBookingLeadEventTypePrefix,
 } from 'src/engine/avora/booking-events/booking-event.util';
 import {
+  type BookingViewClient,
   BookingViewClients,
   parseBookingViewClients,
 } from 'src/engine/avora/booking-events/booking-view.client';
@@ -60,6 +63,9 @@ export class BookingEventsSettings {
   // before it would be read.
   readonly typePrefix: string | undefined =
     this.producers.length > 0 ? readBookingEventTypePrefix(process.env) : undefined;
+  // Optional: without it, lead events are acknowledged and dropped.
+  readonly leadTypePrefix: string | undefined =
+    readBookingLeadEventTypePrefix(process.env);
 }
 
 const tooLarge = () =>
@@ -165,7 +171,11 @@ export class BookingEventsController {
       throw new ForbiddenException();
     }
 
-    const parsed = parseBookingEvent(await readEventBody(request), typePrefix);
+    const parsed = parseBookingEvent(
+      await readEventBody(request),
+      typePrefix,
+      this.settings.leadTypePrefix,
+    );
 
     if (parsed.kind === 'invalid') {
       throw new BadRequestException(`invalid_event: ${parsed.reason}`);
@@ -177,34 +187,18 @@ export class BookingEventsController {
       return { status: 'ignored' };
     }
 
+    const tenantId =
+      parsed.kind === 'lead' ? parsed.event.lead.tenantId : parsed.event.booking.tenantId;
+    const { viewClient, workspaceId } = await this.tenantContext(
+      tenantId,
+      verification.service.tenantId,
+    );
+
+    if (parsed.kind === 'lead') {
+      return this.receiveLead(parsed.event, viewClient, workspaceId);
+    }
+
     const { event } = parsed;
-
-    // The tenant is the caller's, never the event's alone.
-    if (event.booking.tenantId !== verification.service.tenantId) {
-      throw new ForbiddenException('tenant');
-    }
-
-    const viewClient = this.settings.viewClients.forTenant(event.booking.tenantId);
-
-    // Final, not a retry loop: nothing changes until a person configures it.
-    if (!isDefined(viewClient)) {
-      this.logger.error(
-        `Booking events refused for tenant ${event.booking.tenantId}: no entry in AVORA_BOOKING_VIEW_CLIENTS`,
-      );
-
-      throw new UnprocessableEntityException('no_view_credentials_for_tenant');
-    }
-
-    const workspace = await this.workspaceRepository.findOne({
-      where: {
-        tenantId: event.booking.tenantId,
-        activationStatus: WorkspaceActivationStatus.ACTIVE,
-      },
-    });
-
-    if (!isDefined(workspace)) {
-      throw new NotFoundException('not_provisioned');
-    }
 
     const view = await viewClient.read(event.booking.module, event.booking.bookingId);
 
@@ -225,7 +219,7 @@ export class BookingEventsController {
     let result: BookingWriteResult;
 
     try {
-      result = await this.writer.write(workspace.id, event, view.view);
+      result = await this.writer.write(workspaceId, event, view.view);
     } catch (error) {
       this.logger.error(
         `Booking event ${event.id} not written: ${error instanceof Error ? error.name : 'error'}`,
@@ -236,6 +230,86 @@ export class BookingEventsController {
 
     this.logger.log(
       `Booking event ${event.id} (${event.name}) written to opportunity ${result.opportunityId}`,
+    );
+
+    return {
+      status: 'written',
+      opportunity_id: result.opportunityId,
+      created: result.created,
+      stage_applied: result.stageApplied,
+    };
+  }
+
+  // The tenant's read client and workspace, for the caller's tenant only.
+  private async tenantContext(
+    tenantId: string,
+    callerTenantId: string,
+  ): Promise<{ viewClient: BookingViewClient; workspaceId: string }> {
+    // The tenant is the caller's, never the event's alone.
+    if (tenantId !== callerTenantId) {
+      throw new ForbiddenException('tenant');
+    }
+
+    const viewClient = this.settings.viewClients.forTenant(tenantId);
+
+    // Final, not a retry loop: nothing changes until a person configures it.
+    if (!isDefined(viewClient)) {
+      this.logger.error(
+        `Booking events refused for tenant ${tenantId}: no entry in AVORA_BOOKING_VIEW_CLIENTS`,
+      );
+
+      throw new UnprocessableEntityException('no_view_credentials_for_tenant');
+    }
+
+    const workspace = await this.workspaceRepository.findOne({
+      where: {
+        tenantId,
+        activationStatus: WorkspaceActivationStatus.ACTIVE,
+      },
+    });
+
+    if (!isDefined(workspace)) {
+      throw new NotFoundException('not_provisioned');
+    }
+
+    return { viewClient, workspaceId: workspace.id };
+  }
+
+  private async receiveLead(
+    event: LeadEvent,
+    viewClient: BookingViewClient,
+    workspaceId: string,
+  ) {
+    const view = await viewClient.readLead(event.lead.module, event.lead.leadId);
+
+    if (!view.ok) {
+      this.logger.warn(`Lead view not read for event ${event.id}: ${view.reason}`);
+
+      if (view.retryable) {
+        throw new ServiceUnavailableException();
+      }
+
+      throw new UnprocessableEntityException(view.code);
+    }
+
+    if (view.view.lead !== event.lead.reference) {
+      throw new UnprocessableEntityException('lead_mismatch');
+    }
+
+    let result: BookingWriteResult;
+
+    try {
+      result = await this.writer.writeLead(workspaceId, event, view.view);
+    } catch (error) {
+      this.logger.error(
+        `Lead event ${event.id} not written: ${error instanceof Error ? error.name : 'error'}`,
+      );
+
+      throw new ServiceUnavailableException();
+    }
+
+    this.logger.log(
+      `Lead event ${event.id} (${event.name}) written to opportunity ${result.opportunityId}`,
     );
 
     return {

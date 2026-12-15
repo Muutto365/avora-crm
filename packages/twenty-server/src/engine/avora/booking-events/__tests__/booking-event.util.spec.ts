@@ -5,7 +5,10 @@ import {
   opportunityName,
   parseBookingEvent,
   parseBookingReference,
+  opportunityIdForLead,
+  parseLeadReference,
   readBookingEventTypePrefix,
+  readBookingLeadEventTypePrefix,
   stripInvisible,
   stageForStatus,
 } from 'src/engine/avora/booking-events/booking-event.util';
@@ -162,5 +165,89 @@ describe('invisible characters', () => {
     expect(opportunityName('moving', '2027-03-01', 'Testi\u202eAsiakas\u200b')).toBe(
       'Moving – 2027-03-01 – Testi Asiakas',
     );
+  });
+});
+
+describe('lead events', () => {
+  const LEAD_PREFIX = 'com.example.booking.lead.';
+  const LEAD = `booking:${TENANT}:lead/moving/3f0c7a52-9d1e-4b6a-8c2f-5e7d9a1b4c30`;
+  const leadEvent = (overrides: Record<string, unknown> = {}) =>
+    event({
+      type: 'com.example.booking.lead.agreement_opened',
+      subject: LEAD,
+      data: { lead: LEAD, module: 'moving', occurred_at: '2026-12-15T10:29:58Z', actor: 'system:booking/funnel' },
+      ...overrides,
+    });
+
+  it('reads a lead event under the lead prefix', () => {
+    expect(parseBookingEvent(leadEvent(), PREFIX, LEAD_PREFIX)).toEqual({
+      kind: 'lead',
+      event: {
+        id: '0193a5b2-7c41-7d10-8e2f-4a5b6c7d8e9f',
+        name: 'agreement_opened',
+        lead: {
+          reference: LEAD,
+          tenantId: TENANT,
+          module: 'moving',
+          leadId: '3f0c7a52-9d1e-4b6a-8c2f-5e7d9a1b4c30',
+        },
+        occurredAt: '2026-12-15T10:29:58Z',
+        actor: 'system:booking/funnel',
+      },
+    });
+  });
+
+  it('ignores lead events when no lead prefix is configured, and unknown lead events', () => {
+    expect(parseBookingEvent(leadEvent(), PREFIX).kind).toBe('ignored');
+    expect(
+      parseBookingEvent(leadEvent({ type: 'com.example.booking.lead.something_new' }), PREFIX, LEAD_PREFIX).kind,
+    ).toBe('ignored');
+  });
+
+  it('refuses a lead named by anything but a random id, or another tenant', () => {
+    const digest = `booking:${TENANT}:lead/moving/${'ab'.repeat(32)}`;
+
+    expect(parseLeadReference(digest)).toBeUndefined();
+    expect(parseBookingEvent(leadEvent({ subject: digest }), PREFIX, LEAD_PREFIX).kind).toBe('invalid');
+    expect(
+      parseBookingEvent(leadEvent({ tenantid: '0b6f7c3e-2a59-4d8e-9a43-1f2e3d4c5b6a' }), PREFIX, LEAD_PREFIX).kind,
+    ).toBe('invalid');
+    expect(
+      parseBookingEvent(leadEvent({ data: { lead: LEAD, module: 'moving' } }), PREFIX, LEAD_PREFIX).kind,
+    ).toBe('invalid');
+  });
+
+  it("reads the lead a booking event names, in the booking's tenant and module only", () => {
+    const withLead = (lead: unknown) =>
+      parseBookingEvent(
+        event({
+          data: {
+            booking: BOOKING,
+            module: 'moving',
+            occurred_at: '2026-12-15T10:29:58Z',
+            actor: 'system:booking/funnel',
+            lead,
+          },
+        }),
+        PREFIX,
+        LEAD_PREFIX,
+      );
+    const parsed = withLead(LEAD);
+
+    expect(parsed.kind === 'booking' && parsed.event.lead?.reference).toBe(LEAD);
+    expect(withLead(null).kind).toBe('booking');
+    expect(withLead(LEAD.replace('/moving/', '/removal/')).kind).toBe('invalid');
+    expect(withLead(LEAD.replace(TENANT, '0b6f7c3e-2a59-4d8e-9a43-1f2e3d4c5b6a')).kind).toBe('invalid');
+    expect(withLead('lead-key-digest').kind).toBe('invalid');
+  });
+
+  it('has its own opportunity id and an optional, checked prefix setting', () => {
+    expect(opportunityIdForLead(LEAD)).not.toBe(opportunityIdForBooking(BOOKING));
+    expect(opportunityIdForLead(LEAD)).toBe(opportunityIdForLead(LEAD));
+    expect(readBookingLeadEventTypePrefix({})).toBeUndefined();
+    expect(readBookingLeadEventTypePrefix({ AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX: LEAD_PREFIX })).toBe(LEAD_PREFIX);
+    expect(() =>
+      readBookingLeadEventTypePrefix({ AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX: 'Not A Prefix' }),
+    ).toThrow('AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX');
   });
 });

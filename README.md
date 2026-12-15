@@ -33,6 +33,14 @@ its contact and timeline notes for each booking
   only when the booking's stage differs from it. Any note line of that form
   counts, including one a person wrote: a person can add one to keep their
   stage until the booking's status really changes.
+- **Leads.** With `AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX` set and a tenant's
+  `lead_view_url` configured, a lead event (a customer who opened or saved an
+  agreement before booking) becomes an opportunity in the quote stage, with
+  an id derived from the lead's reference. A booking that converted from a
+  lead names it in its view, and its events then write to that same
+  opportunity, so a lead and its booking stay one record. A booking that
+  already had an opportunity of its own keeps it, and its lead's events go
+  there. Without the prefix, lead events are acknowledged and dropped.
 - **Records people deleted** are left alone. An opportunity in the trash gets
   no updates, notes or contact. A contact in the trash is never restored; the
   opportunity is then written without a point of contact.
