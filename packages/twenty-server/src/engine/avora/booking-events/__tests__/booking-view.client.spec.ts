@@ -73,6 +73,28 @@ describe('BookingViewClient', () => {
     expect(bookingViewUrl(config.viewUrl, 'removal', 'a/b')).toBe(`${config.viewUrl}/removal/a%2Fb`);
   });
 
+  it('strips invisible characters from the phone number', async () => {
+    const { client } = makeClient(() =>
+      jsonResponse(200, viewBody({
+        contact: {
+          name: 'Testi',
+          email: 'testi@example.test',
+          phone: '+358\u200b40\u202e1234567\u0007',
+          phone_as_typed: null,
+        },
+      })),
+    );
+
+    const result = await client.read('moving', '22222222-2222-2222-2222-222222222222');
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.view.contact.phone).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e]/);
+      expect(result.view.contact.phone).toBe('+358401234567');
+    }
+  });
+
   it('treats 404 as final and other failures as retryable', async () => {
     expect(await makeClient(() => jsonResponse(404, {})).client.read('moving', '1')).toEqual({
       ok: false,
@@ -184,7 +206,17 @@ describe('parseBookingViewClients', () => {
   });
 
   it('refuses admin_hosts that are not an array of host names', () => {
-    for (const adminHosts of ['admin.example.test', [1], [''], {}]) {
+    for (const adminHosts of [
+      'admin.example.test',
+      [1],
+      [''],
+      {},
+      ['https://admin.example.test'],
+      ['*.example.test'],
+      ['admin.example.test:8443'],
+      ['admin.example.test/path'],
+      ['-admin.example.test'],
+    ]) {
       expect(() =>
         parseBookingViewClients(
           { AVORA_BOOKING_VIEW_CLIENTS: JSON.stringify([{ ...entry, admin_hosts: adminHosts }]) },

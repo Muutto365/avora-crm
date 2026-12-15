@@ -305,8 +305,53 @@ describe('BookingCrmWriterService', () => {
     const result = await writer.write(WORKSPACE_ID, bookingEvent('cancelled'), makeView());
 
     expect(result.created).toBe(false);
+    expect(result.personId).toBeNull();
     expect(repository(OpportunityWorkspaceEntity).update).not.toHaveBeenCalled();
     expect(repository(NoteWorkspaceEntity).insert).not.toHaveBeenCalled();
+    // Checked before the contact: no Person is looked up or created for it.
+    expect(repository(PersonWorkspaceEntity).findOne).not.toHaveBeenCalled();
+    expect(repository(PersonWorkspaceEntity).insert).not.toHaveBeenCalled();
+  });
+
+  it('looks people up with the trash included and never restores a trashed one', async () => {
+    const { writer, repository } = setUp();
+    const people = repository(PersonWorkspaceEntity);
+
+    people.findOne.mockResolvedValue({
+      id: 'person-trashed',
+      deletedAt: '2026-12-01T00:00:00Z',
+    });
+
+    const result = await writer.write(WORKSPACE_ID, bookingEvent('created'), makeView());
+
+    expect(people.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ withDeleted: true }),
+    );
+    // No second Person beside the trashed one (its email is still unique),
+    // and nothing restores it.
+    expect(people.insert).not.toHaveBeenCalled();
+    expect(people.update).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ created: true, personId: null });
+
+    const opportunity = repository(OpportunityWorkspaceEntity).insert.mock.calls[0][0];
+
+    expect(opportunity.pointOfContactId ?? null).toBeNull();
+    expect(repository(NoteWorkspaceEntity).insert).toHaveBeenCalledTimes(1);
+  });
+
+  it('links a live person found by email without creating another', async () => {
+    const { writer, repository } = setUp();
+    const people = repository(PersonWorkspaceEntity);
+
+    people.findOne.mockResolvedValue({ id: 'person-live', deletedAt: null });
+
+    const result = await writer.write(WORKSPACE_ID, bookingEvent('created'), makeView());
+
+    expect(people.insert).not.toHaveBeenCalled();
+    expect(result.personId).toBe('person-live');
+    expect(repository(OpportunityWorkspaceEntity).insert.mock.calls[0][0]).toMatchObject({
+      pointOfContactId: 'person-live',
+    });
   });
 });
 

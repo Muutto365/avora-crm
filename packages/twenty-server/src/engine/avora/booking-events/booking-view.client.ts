@@ -2,8 +2,25 @@ import { readFileSync } from 'fs';
 
 import {
   type BookingModule,
+  INVISIBLE_CHARACTERS,
   isUuid,
 } from 'src/engine/avora/booking-events/booking-event.util';
+
+// A DNS host name: dot-separated labels of letters, digits and inner hyphens.
+const HOST_NAME_PATTERN =
+  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+
+// A phone number reaches the Person record and the notes: invisible
+// characters are removed (not spaced, as in names: a number has no words).
+const phoneOrNull = (value: unknown): string | null => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+
+  const stripped = value.replace(INVISIBLE_CHARACTERS, '').trim();
+
+  return stripped.length > 0 ? stripped : null;
+};
 
 // The booking service's view of one booking, read with this server's own
 // client-credentials token from the identity provider. The booking service
@@ -161,9 +178,12 @@ export const parseBookingViewClients = (
 
     const rawAdminHosts = entry.admin_hosts ?? [];
 
+    // Plain host names only: no scheme, port, path or wildcard.
     if (
       !Array.isArray(rawAdminHosts) ||
-      !rawAdminHosts.every((host) => typeof host === 'string' && host.length > 0)
+      !rawAdminHosts.every(
+        (host) => typeof host === 'string' && HOST_NAME_PATTERN.test(host),
+      )
     ) {
       throw new BookingViewConfigError(
         `AVORA_BOOKING_VIEW_CLIENTS entry ${index}: admin_hosts must be an array of host names`,
@@ -260,7 +280,7 @@ export const parseBookingView = (body: unknown): BookingView | undefined => {
     contact: {
       name: stringOrNull(contact.name),
       email: stringOrNull(contact.email),
-      phone: stringOrNull(contact.phone),
+      phone: phoneOrNull(contact.phone),
       phone_as_typed: stringOrNull(contact.phone_as_typed),
     },
     move_date: typeof moveDate === 'string' ? moveDate : null,

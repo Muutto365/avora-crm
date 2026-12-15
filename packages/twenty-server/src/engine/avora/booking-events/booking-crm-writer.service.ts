@@ -196,7 +196,6 @@ export class BookingCrmWriterService {
     event: BookingEvent,
     view: BookingView,
   ): Promise<BookingWriteResult> {
-    const personId = await this.ensurePerson(view);
     const opportunityRepository = this.workspaceOrmManager.getRepository(
       OpportunityWorkspaceEntity,
       { shouldBypassPermissionChecks: true },
@@ -208,10 +207,17 @@ export class BookingCrmWriterService {
     });
 
     // A person deleted this opportunity: the booking keeps its history, but
-    // nothing is put back here.
+    // nothing is put back here, and no Person is created for it either.
     if (isDefined(existing) && isDefined(existing.deletedAt)) {
-      return { opportunityId, personId, created: false, stageApplied: false };
+      return {
+        opportunityId,
+        personId: null,
+        created: false,
+        stageApplied: false,
+      };
     }
+
+    const personId = await this.ensurePerson(view);
 
     // From the booking's status now, never from the event's name, and only
     // for an event that changes the status: a reschedule or a completion
@@ -339,9 +345,20 @@ export class BookingCrmWriterService {
       PersonWorkspaceEntity,
       { shouldBypassPermissionChecks: true },
     );
+    // The email's unique index covers trashed people too, so the lookup
+    // must see them: an insert beside a trashed match would fail on every
+    // redelivery.
     const existing = await personRepository.findOne({
       where: { emails: { primaryEmail: email } },
+      withDeleted: true,
     });
+
+    // A person trashed this contact: it is never restored, and the
+    // opportunity is written without a point of contact, as a deleted
+    // opportunity is left alone.
+    if (isDefined(existing) && isDefined(existing.deletedAt)) {
+      return null;
+    }
 
     // An existing person is left as people keep it: the CRM is where
     // contact details are curated.
