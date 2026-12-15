@@ -35,6 +35,23 @@ Directories:
   account operations and every tokenless endpoint not on its allowlist.
   Its test pins the allowlist and the set of files that mark handlers as
   tokenless.
+- `booking-events/`: `POST /internal/avora/v1/events`, one CloudEvent per
+  request (structured mode), from the services listed in
+  `AVORA_EVENT_PRODUCERS`. The caller is a service account of a `fixed`
+  binding in `AVORA_TENANT_BINDINGS` (both of the identity provider's marks
+  naming its client, audience as for people), never a person, and the
+  event's tenant must be the binding's. A booking event carries references
+  only; the consumer then reads the booking's contact and sales summary from
+  `AVORA_BOOKING_VIEW_URL` with this server's own client-credentials token
+  (`AVORA_SERVICE_TOKEN_URL`, `AVORA_SERVICE_CLIENT_ID`, and the secret in
+  the file named by `AVORA_SERVICE_CLIENT_SECRET_FILE`). It writes, in the
+  tenant's workspace: the person (matched by email, never overwritten), the
+  opportunity (its id is a UUIDv5 of the booking reference, so a repeated
+  event lands on the same record), a stage when the workspace has that
+  option, and one note per event on the opportunity's timeline. An
+  opportunity a person deleted is left alone. Answers: 200 written, 202 an
+  event it does not act on, 400 malformed, 401 or 403 the caller, 404 no
+  workspace for the tenant, 422 the booking cannot be read, 503 try again.
 - `provisioning/`: `PUT /internal/avora/v1/tenants/{tenant_id}`, the only
   way a workspace is created. It is idempotent per tenant, requires an
   `Idempotency-Key`, and is authenticated by a static token read from the

@@ -44,6 +44,7 @@ const listSourceFiles = (directory: string): string[] =>
 // upgrade adding a public endpoint) must still be reviewed: this list is
 // pinned so that the review cannot be skipped.
 const PINNED_PUBLIC_ENDPOINT_FILES = [
+  'engine/avora/booking-events/booking-events.controller.ts',
   'engine/avora/provisioning/avora-provisioning.controller.ts',
   'engine/core-modules/application/application-marketplace/marketplace-public.resolver.ts',
   'engine/core-modules/application/application-oauth/controllers/oauth-discovery.controller.ts',
@@ -105,6 +106,7 @@ describe('public endpoints', () => {
         'AvoraProvisioningController',
         ['putTenant', 'suspendTenant', 'resumeTenant'],
       ],
+      ['BookingEventsController', ['receive']],
     ]);
   });
 
