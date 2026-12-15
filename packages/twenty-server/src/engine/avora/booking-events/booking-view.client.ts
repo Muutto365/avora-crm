@@ -1,0 +1,476 @@
+import { readFileSync } from 'fs';
+
+import {
+  type BookingModule,
+  INVISIBLE_CHARACTERS,
+  isUuid,
+} from 'src/engine/avora/booking-events/booking-event.util';
+
+// A DNS host name: dot-separated labels of letters, digits and inner hyphens.
+const HOST_NAME_PATTERN =
+  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+
+// A phone number reaches the Person record and the notes: invisible
+// characters are removed (not spaced, as in names: a number has no words).
+const phoneOrNull = (value: unknown): string | null => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+
+  const stripped = value.replace(INVISIBLE_CHARACTERS, '').trim();
+
+  return stripped.length > 0 ? stripped : null;
+};
+
+// The booking service's view of one booking, read with this server's own
+// client-credentials token from the identity provider. The booking service
+// answers only service accounts it lists, and only for the token's tenant,
+// so each tenant has its own credentials (AVORA_BOOKING_VIEW_CLIENTS).
+export type BookingView = {
+  booking: string;
+  module: BookingModule;
+  status: string | null;
+  contact: {
+    name: string | null;
+    email: string | null;
+    phone: string | null;
+    phone_as_typed: string | null;
+  };
+  move_date: string | null;
+  arrival: string | null;
+  quoted_price: { amount: string; currency: string } | null;
+  route: { from_city: string | null; to_city: string | null } | null;
+  size: string | null;
+  has_additional_details: boolean | null;
+  source: string | null;
+  cancellation_reason: string | null;
+  admin_url: string | null;
+};
+
+// `code` is the error code the receiver answers with when not retryable.
+export type BookingViewResult =
+  | { ok: true; view: BookingView }
+  | { ok: false; retryable: true; reason: string }
+  | { ok: false; retryable: false; code: string; reason: string };
+
+export type BookingViewTenantConfig = {
+  tenantId: string;
+  viewUrl: string;
+  tokenUrl: string;
+  clientId: string;
+  clientSecretFile: string;
+  adminHosts: string[];
+};
+
+export class BookingViewConfigError extends Error {}
+
+const REQUEST_TIMEOUT_MS = 10_000;
+const TOKEN_EXPIRY_MARGIN_MS = 30_000;
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+// The only query parameter an admin link may carry.
+const ADMIN_URL_QUERY_KEYS = new Set(['vertical']);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const stringOrNull = (value: unknown): string | null =>
+  typeof value === 'string' ? value : null;
+
+const requireString = (index: number, entry: Record<string, unknown>, key: string): string => {
+  const value = entry[key];
+
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new BookingViewConfigError(`AVORA_BOOKING_VIEW_CLIENTS entry ${index}: ${key} is required`);
+  }
+
+  return value.trim();
+};
+
+const requireHttpsUrl = (index: number, entry: Record<string, unknown>, key: string): string => {
+  const value = requireString(index, entry, key);
+  let url: URL;
+
+  try {
+    url = new URL(value);
+  } catch {
+    throw new BookingViewConfigError(`AVORA_BOOKING_VIEW_CLIENTS entry ${index}: ${key} is not a URL`);
+  }
+
+  const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
+    throw new BookingViewConfigError(`AVORA_BOOKING_VIEW_CLIENTS entry ${index}: ${key} must use https`);
+  }
+
+  return value.replace(/\/+$/, '');
+};
+
+// One entry per tenant whose booking service this server reads:
+// [{"tenant_id", "view_url", "token_url", "client_id", "client_secret_file",
+// "admin_hosts": ["admin.example.com"]}]. Absent: no tenant has credentials.
+// Present but invalid: the server does not start.
+const readSecretFile = (path: string): string => readFileSync(path, 'utf8').trim();
+
+// The secret is checked at boot (it exists, is readable and is not empty)
+// and read again on every token renewal, so rotation needs no restart. Its
+// value is never logged or kept here.
+const assertSecretFile = (
+  index: number,
+  path: string,
+  readSecret: (path: string) => string,
+): void => {
+  let secret: string;
+
+  try {
+    secret = readSecret(path);
+  } catch {
+    throw new BookingViewConfigError(
+      `AVORA_BOOKING_VIEW_CLIENTS entry ${index}: client_secret_file is missing or unreadable`,
+    );
+  }
+
+  if (secret.length === 0) {
+    throw new BookingViewConfigError(
+      `AVORA_BOOKING_VIEW_CLIENTS entry ${index}: client_secret_file is empty`,
+    );
+  }
+};
+
+export const parseBookingViewClients = (
+  env: Record<string, string | undefined>,
+  readSecret: (path: string) => string = readSecretFile,
+): Map<string, BookingViewTenantConfig> => {
+  const raw = env.AVORA_BOOKING_VIEW_CLIENTS?.trim();
+  const configs = new Map<string, BookingViewTenantConfig>();
+
+  if (raw === undefined || raw.length === 0) {
+    return configs;
+  }
+
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new BookingViewConfigError('AVORA_BOOKING_VIEW_CLIENTS is not valid JSON');
+  }
+
+  if (!Array.isArray(parsed)) {
+    throw new BookingViewConfigError('AVORA_BOOKING_VIEW_CLIENTS must be a JSON array');
+  }
+
+  parsed.forEach((entry: unknown, index: number) => {
+    if (!isRecord(entry)) {
+      throw new BookingViewConfigError(`AVORA_BOOKING_VIEW_CLIENTS entry ${index} is not an object`);
+    }
+
+    const tenantId = entry.tenant_id;
+
+    if (!isUuid(tenantId)) {
+      throw new BookingViewConfigError(
+        `AVORA_BOOKING_VIEW_CLIENTS entry ${index}: tenant_id must be a lowercase UUID`,
+      );
+    }
+
+    if (configs.has(tenantId)) {
+      throw new BookingViewConfigError(`AVORA_BOOKING_VIEW_CLIENTS lists tenant ${tenantId} twice`);
+    }
+
+    const rawAdminHosts = entry.admin_hosts ?? [];
+
+    // Plain host names only: no scheme, port, path or wildcard.
+    if (
+      !Array.isArray(rawAdminHosts) ||
+      !rawAdminHosts.every(
+        (host) => typeof host === 'string' && HOST_NAME_PATTERN.test(host),
+      )
+    ) {
+      throw new BookingViewConfigError(
+        `AVORA_BOOKING_VIEW_CLIENTS entry ${index}: admin_hosts must be an array of host names`,
+      );
+    }
+
+    const adminHosts = rawAdminHosts as string[];
+    const clientSecretFile = requireString(index, entry, 'client_secret_file');
+
+    assertSecretFile(index, clientSecretFile, readSecret);
+
+    configs.set(tenantId, {
+      tenantId,
+      viewUrl: requireHttpsUrl(index, entry, 'view_url'),
+      tokenUrl: requireHttpsUrl(index, entry, 'token_url'),
+      clientId: requireString(index, entry, 'client_id'),
+      clientSecretFile,
+      adminHosts: adminHosts.map((host) => host.toLowerCase()),
+    });
+  });
+
+  return configs;
+};
+
+// An admin link is kept only when it is https, on an allowed host, with no
+// credentials, fragment or query parameter other than ADMIN_URL_QUERY_KEYS,
+// so a link can never carry a token into the CRM.
+export const allowedAdminUrl = (
+  value: string | null,
+  adminHosts: readonly string[],
+): string | null => {
+  if (value === null) {
+    return null;
+  }
+
+  let url: URL;
+
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+
+  if (
+    url.protocol !== 'https:' ||
+    !adminHosts.includes(url.hostname.toLowerCase()) ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.hash !== '' ||
+    [...url.searchParams.keys()].some((key) => !ADMIN_URL_QUERY_KEYS.has(key))
+  ) {
+    return null;
+  }
+
+  return url.toString();
+};
+
+// A real calendar date: Date.parse rolls 2026-02-31 over into March, so the
+// parsed date must give back the same year, month and day.
+export const isCalendarDate = (value: unknown): value is string => {
+  if (typeof value !== 'string' || !ISO_DATE_PATTERN.test(value)) {
+    return false;
+  }
+
+  const parsed = new Date(`${value}T00:00:00Z`);
+
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+
+// undefined: the view is malformed.
+export const parseBookingView = (body: unknown): BookingView | undefined => {
+  if (!isRecord(body) || typeof body.booking !== 'string') {
+    return undefined;
+  }
+
+  if (body.module !== 'moving' && body.module !== 'removal') {
+    return undefined;
+  }
+
+  const moveDate = body.move_date;
+
+  if (moveDate !== null && moveDate !== undefined && !isCalendarDate(moveDate)) {
+    return undefined;
+  }
+
+  const contact = isRecord(body.contact) ? body.contact : {};
+  const price = isRecord(body.quoted_price) ? body.quoted_price : undefined;
+  const route = isRecord(body.route) ? body.route : undefined;
+
+  return {
+    booking: body.booking,
+    module: body.module,
+    status: stringOrNull(body.status),
+    contact: {
+      name: stringOrNull(contact.name),
+      email: stringOrNull(contact.email),
+      phone: phoneOrNull(contact.phone),
+      phone_as_typed: stringOrNull(contact.phone_as_typed),
+    },
+    move_date: typeof moveDate === 'string' ? moveDate : null,
+    arrival: stringOrNull(body.arrival),
+    quoted_price:
+      price !== undefined &&
+      typeof price.amount === 'string' &&
+      typeof price.currency === 'string'
+        ? { amount: price.amount, currency: price.currency }
+        : null,
+    route:
+      route !== undefined
+        ? {
+            from_city: stringOrNull(route.from_city),
+            to_city: stringOrNull(route.to_city),
+          }
+        : null,
+    size: stringOrNull(body.size),
+    has_additional_details:
+      typeof body.has_additional_details === 'boolean'
+        ? body.has_additional_details
+        : null,
+    source: stringOrNull(body.source),
+    cancellation_reason: stringOrNull(body.cancellation_reason),
+    admin_url: stringOrNull(body.admin_url),
+  };
+};
+
+export const bookingViewUrl = (
+  viewUrl: string,
+  module: BookingModule,
+  bookingId: string,
+): string => `${viewUrl}/${module}/${encodeURIComponent(bookingId)}`;
+
+export class BookingViewClient {
+  private token: { value: string; expiresAt: number } | undefined;
+
+  constructor(
+    private readonly config: BookingViewTenantConfig,
+    private readonly fetchFunction: typeof fetch = fetch,
+    private readonly now: () => number = Date.now,
+    private readonly readSecret: (path: string) => string = readSecretFile,
+  ) {}
+
+  async read(
+    module: BookingModule,
+    bookingId: string,
+  ): Promise<BookingViewResult> {
+    let accessToken: string;
+
+    try {
+      accessToken = await this.accessToken();
+    } catch {
+      return { ok: false, retryable: true, reason: 'token' };
+    }
+
+    let response: Response;
+
+    try {
+      response = await this.fetchFunction(
+        bookingViewUrl(this.config.viewUrl, module, bookingId),
+        {
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        },
+      );
+    } catch {
+      return { ok: false, retryable: true, reason: 'unreachable' };
+    }
+
+    if (response.status === 401) {
+      this.token = undefined;
+    }
+
+    if (response.status === 403) {
+      // This server's client is not allowed to read the tenant's bookings:
+      // a setting to fix, not a reason to retry forever.
+      return {
+        ok: false,
+        retryable: false,
+        code: 'view_forbidden',
+        reason: 'view answered 403',
+      };
+    }
+
+    if (response.status === 404) {
+      // The booking does not exist (any more) for this tenant: final.
+      return {
+        ok: false,
+        retryable: false,
+        code: 'booking_not_found',
+        reason: 'view answered 404',
+      };
+    }
+
+    if (!response.ok) {
+      return { ok: false, retryable: true, reason: `view answered ${response.status}` };
+    }
+
+    let body: unknown;
+
+    try {
+      body = await response.json();
+    } catch {
+      return {
+        ok: false,
+        retryable: false,
+        code: 'view_malformed',
+        reason: 'view is not JSON',
+      };
+    }
+
+    const view = parseBookingView(body);
+
+    if (view === undefined) {
+      return {
+        ok: false,
+        retryable: false,
+        code: 'view_malformed',
+        reason: 'view is malformed',
+      };
+    }
+
+    return {
+      ok: true,
+      view: { ...view, admin_url: allowedAdminUrl(view.admin_url, this.config.adminHosts) },
+    };
+  }
+
+  private async accessToken(): Promise<string> {
+    if (
+      this.token !== undefined &&
+      this.token.expiresAt - TOKEN_EXPIRY_MARGIN_MS > this.now()
+    ) {
+      return this.token.value;
+    }
+
+    // Read on every renewal, so a rotated secret applies without a restart.
+    const secret = this.readSecret(this.config.clientSecretFile);
+    const response = await this.fetchFunction(this.config.tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'client_credentials',
+        client_id: this.config.clientId,
+        client_secret: secret,
+      }).toString(),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+
+    if (!response.ok) {
+      throw new Error(`token request answered ${response.status}`);
+    }
+
+    const body: unknown = await response.json();
+
+    if (!isRecord(body) || typeof body.access_token !== 'string') {
+      throw new Error('token response has no access_token');
+    }
+
+    const lifetimeSeconds =
+      typeof body.expires_in === 'number' ? body.expires_in : 60;
+
+    this.token = {
+      value: body.access_token,
+      expiresAt: this.now() + lifetimeSeconds * 1000,
+    };
+
+    return this.token.value;
+  }
+}
+
+// One client per configured tenant, built once.
+export class BookingViewClients {
+  private readonly clients = new Map<string, BookingViewClient>();
+
+  constructor(
+    configs: Map<string, BookingViewTenantConfig>,
+    makeClient: (config: BookingViewTenantConfig) => BookingViewClient = (config) =>
+      new BookingViewClient(config),
+  ) {
+    for (const [tenantId, config] of configs) {
+      this.clients.set(tenantId, makeClient(config));
+    }
+  }
+
+  forTenant(tenantId: string): BookingViewClient | undefined {
+    return this.clients.get(tenantId);
+  }
+}

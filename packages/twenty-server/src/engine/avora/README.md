@@ -35,6 +35,51 @@ Directories:
   account operations and every tokenless endpoint not on its allowlist.
   Its test pins the allowlist and the set of files that mark handlers as
   tokenless.
+- `booking-events/`: `POST /internal/avora/v1/events`, one CloudEvent per
+  request (structured mode, at most 64 KiB), from the services listed in
+  `AVORA_EVENT_PRODUCERS`.
+  - **Caller:** a service account of a `fixed` binding in
+    `AVORA_TENANT_BINDINGS`: both of the identity provider's marks name its
+    client, the audience is the one people use, and the token carries no
+    `act` claim (a delegated token is refused). Never a person. The event's
+    tenant must be the binding's.
+  - **Events:** types under `AVORA_BOOKING_EVENT_TYPE_PREFIX`, for example
+    `com.example.booking.booking.`. It is required once a producer is
+    listed, has no default, and a malformed value stops the server at boot.
+    A booking event carries references only.
+  - **Detail:** the consumer reads the booking's contact and sales summary
+    with this server's own client-credentials token, per tenant, from
+    `AVORA_BOOKING_VIEW_CLIENTS` (JSON: `tenant_id`, `view_url`, `token_url`,
+    `client_id`, `client_secret_file`, `admin_hosts`). Each secret file must
+    exist, be readable and not be empty at boot, or the server does not
+    start; it is read again on every token renewal, and its value is never
+    logged. A tenant without an entry is answered 422
+    `no_view_credentials_for_tenant`, and a 403 from the view 422
+    `view_forbidden`: neither is retried.
+  - **Writes,** in the tenant's workspace:
+    - the person, matched by email and never overwritten;
+    - the opportunity, whose id is a UUIDv5 of the booking reference, so a
+      repeated event lands on the same record;
+    - amount, close date and point of contact only at creation or while
+      still empty;
+    - the stage from the booking's current status (so a late or repeated
+      event cannot move it back), only on an event that changes the status
+      (not a reschedule or a completion), and only when it differs from the
+      stage booking derived last time (recorded in each note), so a
+      person's manual stage is overwritten only by a real status change;
+      when the workspace has that option;
+    - one note per event, every value on one line with markdown escaped.
+      Invisible characters (controls, bidirectional and zero-width) are
+      stripped there and from the customer's name; bare URLs are not
+      turned into links. An admin link is kept only on an allowed host with
+      no credentials. No analytics session id is stored.
+  - **Known limit:** two events of one booking processed at the same time
+    read the booking's view separately, so the later write may carry the
+    earlier view. The next status change corrects it.
+  - An opportunity a person deleted is left alone.
+  - **Answers:** 200 written, 202 an event it does not act on, 400
+    malformed, 401 or 403 the caller, 404 no workspace for the tenant, 413
+    too large, 422 final (with a code), 503 try again.
 - `provisioning/`: `PUT /internal/avora/v1/tenants/{tenant_id}`, the only
   way a workspace is created. It is idempotent per tenant, requires an
   `Idempotency-Key`, and is authenticated by a static token read from the
