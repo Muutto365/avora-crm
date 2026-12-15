@@ -35,6 +35,9 @@ const CREATED_BY = {
 };
 
 const MAXIMUM_NOTE_VALUE_LENGTH = 500;
+// Built from a string: a line or paragraph separator written into a
+// regular-expression literal ends the literal once transpiled.
+const CONTROL_CHARACTERS = new RegExp('[\\u0000-\\u001f\\u007f\\u2028\\u2029]+', 'g');
 
 // A select field refuses a value it has no option for; PostgreSQL reports it
 // as an invalid enum input. Only that error falls back to a write without
@@ -55,7 +58,7 @@ export const isUnknownSelectOptionError = (error: unknown): boolean => {
 // one line each, control characters removed, markdown inert, bounded.
 export const noteValue = (value: string): string =>
   value
-    .replace(/[\u0000-\u001f\u007f  ]+/g, ' ')
+    .replace(CONTROL_CHARACTERS, ' ')
     // Each value follows "Label: ", so line-start syntax (lists, headings)
     // cannot occur; inline syntax (links, emphasis, code, html) is escaped.
     .replace(/[\\`*_{}[\]()!|<>~]/g, (character) => `\\${character}`)
