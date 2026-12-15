@@ -151,6 +151,18 @@ export class OidcTokenVerifier {
       return { ok: false, reason: 'subject missing or malformed' };
     }
 
+    // A person's token carries neither of the identity provider's
+    // service-account marks (a `client_id` claim, a `service-account-`
+    // username). With either, it is a service's token, or a token whose marks
+    // disagree, and never signs in as a person.
+    if (
+      claims.client_id !== undefined ||
+      (typeof claims.preferred_username === 'string' &&
+        claims.preferred_username.startsWith('service-account-'))
+    ) {
+      return { ok: false, reason: 'service account, not a person' };
+    }
+
     if (claims.email_verified !== true) {
       return { ok: false, reason: 'email not verified' };
     }
