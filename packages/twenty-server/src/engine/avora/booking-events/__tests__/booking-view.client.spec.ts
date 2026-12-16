@@ -351,3 +351,40 @@ describe('leads', () => {
     expect(() => parse({ lead_view_url: 'http://booking.example.test/leads' })).toThrow('lead_view_url');
   });
 });
+
+describe('business removal requests in the lead view', () => {
+  const LEAD = `booking:${TENANT}:lead/removal/7c2e9a10-4b3d-4f6e-9a1b-2c3d4e5f6a7b`;
+  const body = (overrides: Record<string, unknown> = {}) => ({
+    lead: LEAD,
+    kind: 'b2b_request',
+    module: 'removal',
+    status: 'open',
+    booking: null,
+    company: { name: 'Testi Oy', business_id: '1572860-0' },
+    contact: { name: 'Testi Henkilö', email: 'yritys@example.test', phone: '040 123 4567' },
+    move_date: '2027-01-20',
+    quoted_price: null,
+    price_range: { low: '300', high: '450', currency: 'EUR', vat_included: false },
+    inspection: { date: '2027-01-12', window: 'aamupaiva' },
+    route: { from_city: 'Jyväskylä', to_city: null },
+    size: '120 m²',
+    ...overrides,
+  });
+
+  it('reads the company, the price range and the inspection', () => {
+    expect(parseLeadView(body())).toMatchObject({
+      kind: 'b2b_request',
+      status: 'open',
+      company: { name: 'Testi Oy', business_id: '1572860-0' },
+      price_range: { low: '300', high: '450', currency: 'EUR', vat_included: false },
+      inspection: { date: '2027-01-12', window: 'aamupaiva' },
+    });
+    expect(parseLeadView(body({ status: 'closed' }))?.status).toBe('closed');
+  });
+
+  it('refuses an impossible inspection date or an unknown status, and reads an unknown kind as none', () => {
+    expect(parseLeadView(body({ inspection: { date: '2027-02-30', window: 'aamupaiva' } }))).toBeUndefined();
+    expect(parseLeadView(body({ status: 'won' }))).toBeUndefined();
+    expect(parseLeadView(body({ kind: 'other' }))?.kind).toBeNull();
+  });
+});

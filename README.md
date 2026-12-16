@@ -45,6 +45,14 @@ its contact and timeline notes for each booking
   there. If a person trashed the lead's opportunity, the booking gets an
   opportunity of its own instead. Without the prefix, lead events are
   acknowledged and dropped; the lead and booking prefixes must not overlap.
+- **Business removal requests.** A lead event of type `b2b_requested` (a
+  business asked for an inspection before any booking) becomes an
+  opportunity named by the company, in the FOLLOW_UP stage (LOST once the
+  request is declined or cancelled), and one follow-up task, "Contact
+  business customer / arrange inspection", with the company, contact, price
+  range and requested inspection. The task's id is derived from the lead, so
+  a replay never makes a second one, even after it is done or trashed; a
+  trashed opportunity gets no task.
 - **Records people deleted** are left alone. An opportunity in the trash gets
   no updates, notes or contact. A contact in the trash is never restored; the
   opportunity is then written without a point of contact.

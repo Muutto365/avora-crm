@@ -104,7 +104,9 @@ export type BookingEventName = (typeof BOOKING_EVENT_NAMES)[number];
 
 // A lead: a customer's intent to book before any booking exists (they priced
 // a move and opened or saved the agreement).
-export const LEAD_EVENT_NAMES = ['agreement_opened', 'quote_saved'] as const;
+// A business's removal request is a lead too: it asks for an inspection
+// before any booking exists.
+export const LEAD_EVENT_NAMES = ['agreement_opened', 'quote_saved', 'b2b_requested'] as const;
 
 export type LeadEventName = (typeof LEAD_EVENT_NAMES)[number];
 
@@ -362,7 +364,17 @@ export const opportunityIdForLead = (reference: string): string =>
 export const NOTE_TITLE_FOR_LEAD_EVENT: Record<LeadEventName, string> = {
   agreement_opened: 'Agreement opened',
   quote_saved: 'Quote saved',
+  b2b_requested: 'Business removal request',
 };
+
+// A business request needs a person to contact the business and arrange the
+// inspection: a stage the pipeline already uses for work waiting on a call.
+export const BUSINESS_REQUEST_OPEN_STAGE = 'FOLLOW_UP';
+// A business request that was declined or cancelled.
+export const BUSINESS_REQUEST_CLOSED_STAGE = 'LOST';
+
+export const BUSINESS_REQUEST_TASK_TITLE =
+  'Contact business customer / arrange inspection';
 
 // The stage a lead derives: an open lead is a quote sent, as before; a
 // converted one leaves the stage to its booking's events.

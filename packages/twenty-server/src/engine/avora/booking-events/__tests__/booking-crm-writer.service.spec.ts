@@ -19,6 +19,8 @@ import { NoteTargetWorkspaceEntity } from 'src/modules/note/standard-objects/not
 import { NoteWorkspaceEntity } from 'src/modules/note/standard-objects/note.workspace-entity';
 import { OpportunityWorkspaceEntity } from 'src/modules/opportunity/standard-objects/opportunity.workspace-entity';
 import { PersonWorkspaceEntity } from 'src/modules/person/standard-objects/person.workspace-entity';
+import { TaskTargetWorkspaceEntity } from 'src/modules/task/standard-objects/task-target.workspace-entity';
+import { TaskWorkspaceEntity } from 'src/modules/task/standard-objects/task.workspace-entity';
 
 const TENANT = '1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
 const REFERENCE = `booking:${TENANT}:booking/moving/22222222-2222-2222-2222-222222222222`;
@@ -55,6 +57,10 @@ const makeLeadView = (overrides: Partial<LeadView> = {}): LeadView => ({
   size: '2 rooms · 48 m²',
   has_additional_details: true,
   open_count: 2,
+  kind: 'agreement',
+  company: null,
+  price_range: null,
+  inspection: null,
   ...overrides,
 });
 
@@ -167,8 +173,24 @@ const setUp = () => {
     targets.map((target) => ({ note: { bodyV2: { markdown: noteBodies.get(target.noteId) } } })),
   );
 
+  // Tasks by id, refusing a second insert of an id as the database's
+  // primary key would (onConflictDoNothing: nothing written).
+  const tasks = fakeRepository();
+  const taskTargets = fakeRepository();
+  const taskRecords = new Map<string, Record<string, unknown>>();
+
+  tasks.insert.mockImplementation(async (task: Record<string, unknown>) => {
+    if (!taskRecords.has(task.id as string)) {
+      taskRecords.set(task.id as string, task);
+    }
+
+    return { raw: [] };
+  });
+
   const repositories = new Map<unknown, FakeRepository>([
     [PersonWorkspaceEntity, fakeRepository()],
+    [TaskWorkspaceEntity, tasks],
+    [TaskTargetWorkspaceEntity, taskTargets],
     [OpportunityWorkspaceEntity, opportunities],
     [NoteWorkspaceEntity, notes],
     [NoteTargetWorkspaceEntity, noteTargets],
@@ -182,7 +204,7 @@ const setUp = () => {
   );
   const repository = (entity: unknown) => repositories.get(entity) as FakeRepository;
 
-  return { writer, manager, repository, stored, records };
+  return { writer, manager, repository, stored, records, taskRecords };
 };
 
 const enumError = () =>
@@ -606,6 +628,116 @@ describe('BookingCrmWriterService and leads', () => {
     expect(result).toMatchObject({ created: false, personId: null });
     expect(repository(PersonWorkspaceEntity).insert).not.toHaveBeenCalled();
     expect(repository(NoteWorkspaceEntity).insert).not.toHaveBeenCalled();
+  });
+});
+
+describe('BookingCrmWriterService and business removal requests', () => {
+  const B2B_LEAD = `booking:${TENANT}:lead/removal/7c2e9a10-4b3d-4f6e-9a1b-2c3d4e5f6a7b`;
+  const B2B_OPPORTUNITY_ID = opportunityIdForLead(B2B_LEAD);
+  const b2bEvent = (id = '0193a5b2-0000-7000-8000-000000000030'): LeadEvent => ({
+    id,
+    name: 'b2b_requested',
+    lead: {
+      reference: B2B_LEAD,
+      tenantId: TENANT,
+      module: 'removal',
+      leadId: '7c2e9a10-4b3d-4f6e-9a1b-2c3d4e5f6a7b',
+    },
+    occurredAt: '2026-12-16T09:00:00Z',
+    actor: 'system:booking/funnel',
+  });
+  const b2bView = (overrides: Partial<LeadView> = {}): LeadView =>
+    makeLeadView({
+      lead: B2B_LEAD,
+      kind: 'b2b_request',
+      module: 'removal',
+      contact: { name: 'Testi Henkilö', email: 'yritys@example.test', phone: '+358401234567' },
+      move_date: '2027-01-20',
+      quoted_price: null,
+      route: { from_city: 'Jyväskylä', to_city: null },
+      size: '120 m²',
+      has_additional_details: null,
+      open_count: null,
+      company: { name: 'Testi Oy', business_id: '1572860-0' },
+      price_range: { low: '300', high: '450', currency: 'EUR', vat_included: false },
+      inspection: { date: '2027-01-12', window: 'aamupaiva' },
+      ...overrides,
+    });
+
+  it('makes the request an opportunity named by the company, waiting for a call, with one follow-up task', async () => {
+    const { writer, records, taskRecords, repository } = setUp();
+
+    const result = await writer.writeLead(WORKSPACE_ID, b2bEvent(), b2bView());
+
+    expect(result).toMatchObject({ opportunityId: B2B_OPPORTUNITY_ID, created: true });
+    expect(records.get(B2B_OPPORTUNITY_ID)).toMatchObject({
+      name: 'Removal – 2027-01-20 – Testi Oy',
+      stage: 'FOLLOW_UP',
+    });
+    expect([...taskRecords.values()]).toEqual([
+      expect.objectContaining({
+        title: 'Contact business customer / arrange inspection',
+        status: 'TODO',
+      }),
+    ]);
+
+    const task = [...taskRecords.values()][0] as { id: string; bodyV2: { markdown: string } };
+
+    expect(task.bodyV2.markdown).toContain('Company: Testi Oy, 1572860-0');
+    expect(task.bodyV2.markdown).toContain('Inspection requested: 2027-01-12, aamupaiva');
+    expect(task.bodyV2.markdown).toContain('Price range: 300–450 EUR (VAT excluded)');
+    expect(repository(TaskTargetWorkspaceEntity).insert.mock.calls[0][0]).toMatchObject({
+      taskId: task.id,
+      targetOpportunityId: B2B_OPPORTUNITY_ID,
+    });
+
+    const note = repository(NoteWorkspaceEntity).insert.mock.calls[0][0];
+
+    expect(note.title).toBe('Business removal request');
+  });
+
+  it('never makes a second task, on a replay or a later event', async () => {
+    const { writer, taskRecords, repository } = setUp();
+
+    await writer.writeLead(WORKSPACE_ID, b2bEvent(), b2bView());
+    await writer.writeLead(WORKSPACE_ID, b2bEvent(), b2bView());
+    await writer.writeLead(WORKSPACE_ID, b2bEvent('0193a5b2-0000-7000-8000-000000000031'), b2bView());
+
+    expect(taskRecords.size).toBe(1);
+
+    const ids = new Set(repository(TaskWorkspaceEntity).insert.mock.calls.map((call) => call[0].id));
+
+    expect(ids.size).toBe(1);
+    for (const call of repository(TaskWorkspaceEntity).insert.mock.calls) {
+      expect(call[1]).toEqual({ onConflictDoNothing: true });
+    }
+  });
+
+  it('makes no task for an opportunity a person trashed', async () => {
+    const { writer, records, repository } = setUp();
+
+    records.set(B2B_OPPORTUNITY_ID, { id: B2B_OPPORTUNITY_ID, deletedAt: '2026-12-01T00:00:00Z' });
+
+    await writer.writeLead(WORKSPACE_ID, b2bEvent(), b2bView());
+
+    expect(repository(TaskWorkspaceEntity).insert).not.toHaveBeenCalled();
+    expect(repository(PersonWorkspaceEntity).insert).not.toHaveBeenCalled();
+  });
+
+  it('marks a declined or cancelled request lost', async () => {
+    const { writer, records } = setUp();
+
+    await writer.writeLead(WORKSPACE_ID, b2bEvent(), b2bView({ status: 'closed' }));
+
+    expect(records.get(B2B_OPPORTUNITY_ID)?.stage).toBe('LOST');
+  });
+
+  it('makes no task for an agreement lead', async () => {
+    const { writer, repository } = setUp();
+
+    await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+
+    expect(repository(TaskWorkspaceEntity).insert).not.toHaveBeenCalled();
   });
 });
 
