@@ -33,9 +33,39 @@ its contact and timeline notes for each booking
   only when the booking's stage differs from it. Any note line of that form
   counts, including one a person wrote: a person can add one to keep their
   stage until the booking's status really changes.
+- **Leads.** With `AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX` set and a tenant's
+  `lead_view_url` configured, a lead event (a customer who opened or saved an
+  agreement before booking) becomes an opportunity in the quote stage, with
+  an id derived from the lead's reference. A booking that converted from a
+  lead names it in its view, and its events then write to that same
+  opportunity, so a lead and its booking stay one record. Only the view
+  links a booking to a lead: a lead named in the event is a cross-check, and
+  an event whose lead differs from the view's is refused. A booking that
+  already had an opportunity of its own keeps it, and its lead's events go
+  there. If a person trashed the lead's opportunity, the booking gets an
+  opportunity of its own instead. Without the prefix, lead events are
+  acknowledged and dropped; the lead and booking prefixes must not overlap.
 - **Records people deleted** are left alone. An opportunity in the trash gets
   no updates, notes or contact. A contact in the trash is never restored; the
   opportunity is then written without a point of contact.
+
+### Known limits
+
+- **Stale views.** The stage comes from the booking's status as the view
+  reports it when an event is processed. Two events processed at the same
+  time can both read a view from before the other's change; the later write
+  wins until the next status change.
+- **Reopened leads.** A lead whose booking died is open again when the
+  customer reopens the agreement, and its next event moves the opportunity
+  from the stage the dead booking left (FOLLOW_UP or LOST) back to
+  QUOTE_SENT, even if a person had kept it there on purpose.
+- **What a trashed lead opportunity loses.** A booking whose lead's
+  opportunity is in the trash gets its own opportunity: the lead's history
+  stays in the trashed record and is not carried over, and restoring the
+  lead's opportunity later does not move the booking back to it.
+- **Records made before a lead was known.** A booking that had an
+  opportunity of its own before its lead was linked keeps it; the lead and
+  the booking can then remain two records.
 
 ## Licence
 

@@ -1,3 +1,4 @@
+import { isDefined } from 'twenty-shared/utils';
 import { v5 } from 'uuid';
 
 // A booking event as the booking service publishes it: a CloudEvents 1.0
@@ -29,6 +30,27 @@ export const readBookingEventTypePrefix = (
   return configured;
 };
 
+// The producer's lead type namespace (for example `com.example.booking.lead.`):
+// optional, with no default in code. Unset, lead events are acknowledged and
+// dropped, as any type this server does not act on.
+export const readBookingLeadEventTypePrefix = (
+  env: Record<string, string | undefined>,
+): string | undefined => {
+  const configured = env.AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX?.trim();
+
+  if (configured === undefined || configured.length === 0) {
+    return undefined;
+  }
+
+  if (!TYPE_PREFIX_PATTERN.test(configured)) {
+    throw new BookingEventConfigError(
+      'AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX must be dot-separated lowercase segments ending in a dot',
+    );
+  }
+
+  return configured;
+};
+
 // Characters that change how text reads without being visible: C0 and C1
 // controls, DEL, line and paragraph separators, bidirectional controls and
 // zero-width characters. Built from a string of escapes: a raw separator in
@@ -40,6 +62,22 @@ export const INVISIBLE_CHARACTERS = new RegExp(
 
 export const stripInvisible = (value: string): string =>
   value.replace(INVISIBLE_CHARACTERS, ' ').replace(/ {2,}/g, ' ').trim();
+
+// The two namespaces must not overlap: an event type would otherwise match
+// both, and which reading wins would depend on the order of the checks.
+export const assertDistinctTypePrefixes = (
+  bookingPrefix: string,
+  leadPrefix: string | undefined,
+): void => {
+  if (
+    isDefined(leadPrefix) &&
+    (leadPrefix.startsWith(bookingPrefix) || bookingPrefix.startsWith(leadPrefix))
+  ) {
+    throw new BookingEventConfigError(
+      'AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX and AVORA_BOOKING_EVENT_TYPE_PREFIX must not overlap',
+    );
+  }
+};
 
 // The producer's CloudEvents source: the booking system, `/booking`.
 export const BOOKING_EVENT_SOURCE = '/booking';
@@ -64,6 +102,12 @@ export const BOOKING_EVENT_NAMES = [
 
 export type BookingEventName = (typeof BOOKING_EVENT_NAMES)[number];
 
+// A lead: a customer's intent to book before any booking exists (they priced
+// a move and opened or saved the agreement).
+export const LEAD_EVENT_NAMES = ['agreement_opened', 'quote_saved'] as const;
+
+export type LeadEventName = (typeof LEAD_EVENT_NAMES)[number];
+
 export type BookingReference = {
   reference: string;
   tenantId: string;
@@ -71,23 +115,44 @@ export type BookingReference = {
   bookingId: string;
 };
 
+export type LeadReference = {
+  reference: string;
+  tenantId: string;
+  module: BookingModule;
+  leadId: string;
+};
+
 export type BookingEvent = {
   id: string;
   name: BookingEventName;
   booking: BookingReference;
+  // The lead the booking converted from, when the event names one.
+  lead?: LeadReference;
+  occurredAt: string;
+  actor: string;
+};
+
+export type LeadEvent = {
+  id: string;
+  name: LeadEventName;
+  lead: LeadReference;
   occurredAt: string;
   actor: string;
 };
 
 export type ParsedEvent =
   | { kind: 'booking'; event: BookingEvent }
-  | { kind: 'ignored'; reason: string }
+  | { kind: 'lead'; event: LeadEvent }
+  | { kind: 'ignored'; reason: string; type?: string }
   | { kind: 'invalid'; reason: string };
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const BOOKING_REFERENCE_PATTERN =
   /^booking:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):booking\/(moving|removal)\/([A-Za-z0-9][A-Za-z0-9._-]{0,199})$/;
+// A lead's id is a random UUID, never anything derived from a person.
+const LEAD_REFERENCE_PATTERN =
+  /^booking:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):lead\/(moving|removal)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const ACTOR_PATTERN = /^(human|agent|system):[A-Za-z0-9._/-]{1,200}$/;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -114,8 +179,83 @@ export const parseBookingReference = (
   };
 };
 
+export const parseLeadReference = (value: unknown): LeadReference | undefined => {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+
+  const match = LEAD_REFERENCE_PATTERN.exec(value);
+
+  if (match === null) {
+    return undefined;
+  }
+
+  return {
+    reference: value,
+    tenantId: match[1],
+    module: match[2] as BookingModule,
+    leadId: match[3],
+  };
+};
+
 const isBookingEventName = (value: string): value is BookingEventName =>
   (BOOKING_EVENT_NAMES as readonly string[]).includes(value);
+
+const isLeadEventName = (value: string): value is LeadEventName =>
+  (LEAD_EVENT_NAMES as readonly string[]).includes(value);
+
+const readOccurrence = (
+  data: Record<string, unknown>,
+): { occurredAt: string; actor: string } | undefined => {
+  const occurredAt =
+    typeof data.occurred_at === 'string' &&
+    !Number.isNaN(Date.parse(data.occurred_at))
+      ? data.occurred_at
+      : undefined;
+  const actor =
+    typeof data.actor === 'string' && ACTOR_PATTERN.test(data.actor)
+      ? data.actor
+      : undefined;
+
+  return occurredAt === undefined || actor === undefined
+    ? undefined
+    : { occurredAt, actor };
+};
+
+const parseLeadEvent = (
+  id: string,
+  type: string,
+  name: string,
+  subject: unknown,
+  tenantid: unknown,
+  data: unknown,
+): ParsedEvent => {
+  if (!isLeadEventName(name)) {
+    return { kind: 'ignored', reason: 'lead event this server does not act on', type };
+  }
+
+  const lead = parseLeadReference(subject);
+
+  if (lead === undefined) {
+    return { kind: 'invalid', reason: 'subject' };
+  }
+
+  if (tenantid !== lead.tenantId) {
+    return { kind: 'invalid', reason: 'tenantid does not match the subject' };
+  }
+
+  if (!isRecord(data) || data.lead !== lead.reference) {
+    return { kind: 'invalid', reason: 'data' };
+  }
+
+  const occurrence = readOccurrence(data);
+
+  if (occurrence === undefined) {
+    return { kind: 'invalid', reason: 'data' };
+  }
+
+  return { kind: 'lead', event: { id, name, lead, ...occurrence } };
+};
 
 // Checks the envelope and reads the booking part. An event of another
 // source or type is ignored (accepted and dropped), so a producer can send
@@ -123,6 +263,7 @@ const isBookingEventName = (value: string): value is BookingEventName =>
 export const parseBookingEvent = (
   document: unknown,
   typePrefix: string,
+  leadTypePrefix?: string,
 ): ParsedEvent => {
   if (!isRecord(document)) {
     return { kind: 'invalid', reason: 'not a JSON object' };
@@ -142,17 +283,22 @@ export const parseBookingEvent = (
     return { kind: 'invalid', reason: 'type or source' };
   }
 
-  if (
-    source !== BOOKING_EVENT_SOURCE ||
-    !type.startsWith(typePrefix)
-  ) {
-    return { kind: 'ignored', reason: 'not a booking event' };
+  if (source !== BOOKING_EVENT_SOURCE) {
+    return { kind: 'ignored', reason: 'not a booking event', type };
+  }
+
+  if (isDefined(leadTypePrefix) && type.startsWith(leadTypePrefix)) {
+    return parseLeadEvent(id, type, type.slice(leadTypePrefix.length), subject, tenantid, data);
+  }
+
+  if (!type.startsWith(typePrefix)) {
+    return { kind: 'ignored', reason: 'not a booking event', type };
   }
 
   const name = type.slice(typePrefix.length);
 
   if (!isBookingEventName(name)) {
-    return { kind: 'ignored', reason: 'booking event this server does not act on' };
+    return { kind: 'ignored', reason: 'booking event this server does not act on', type };
   }
 
   const booking = parseBookingReference(subject);
@@ -169,21 +315,32 @@ export const parseBookingEvent = (
     return { kind: 'invalid', reason: 'data' };
   }
 
-  const occurredAt =
-    typeof data.occurred_at === 'string' &&
-    !Number.isNaN(Date.parse(data.occurred_at))
-      ? data.occurred_at
-      : undefined;
-  const actor =
-    typeof data.actor === 'string' && ACTOR_PATTERN.test(data.actor)
-      ? data.actor
-      : undefined;
+  const occurrence = readOccurrence(data);
 
-  if (occurredAt === undefined || actor === undefined) {
+  if (occurrence === undefined) {
     return { kind: 'invalid', reason: 'data' };
   }
 
-  return { kind: 'booking', event: { id, name, booking, occurredAt, actor } };
+  // Optional: the lead the booking converted from, in the same tenant and
+  // module. Anything else in its place is refused, not silently dropped.
+  let lead: LeadReference | undefined;
+
+  if (data.lead !== undefined && data.lead !== null) {
+    lead = parseLeadReference(data.lead);
+
+    if (
+      lead === undefined ||
+      lead.tenantId !== booking.tenantId ||
+      lead.module !== booking.module
+    ) {
+      return { kind: 'invalid', reason: 'data' };
+    }
+  }
+
+  return {
+    kind: 'booking',
+    event: { id, name, booking, ...(lead !== undefined ? { lead } : {}), ...occurrence },
+  };
 };
 
 // The opportunity of a booking has an id derived from the booking's
@@ -196,6 +353,20 @@ export const stableId = (name: string): string =>
 
 export const opportunityIdForBooking = (reference: string): string =>
   stableId(reference);
+
+// A lead's opportunity, the same way: the booking it converts to then finds
+// it from the lead's reference and writes there, so a deal has one record.
+export const opportunityIdForLead = (reference: string): string =>
+  stableId(reference);
+
+export const NOTE_TITLE_FOR_LEAD_EVENT: Record<LeadEventName, string> = {
+  agreement_opened: 'Agreement opened',
+  quote_saved: 'Quote saved',
+};
+
+// The stage a lead derives: an open lead is a quote sent, as before; a
+// converted one leaves the stage to its booking's events.
+export const LEAD_OPEN_STAGE = 'QUOTE_SENT';
 
 // Stage values of the business-to-consumer pipeline, from the booking's
 // status as the booking service reports it when the event is processed, not

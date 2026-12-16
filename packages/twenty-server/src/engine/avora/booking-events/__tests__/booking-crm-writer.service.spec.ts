@@ -6,9 +6,14 @@ import {
 } from 'src/engine/avora/booking-events/booking-crm-writer.service';
 import {
   type BookingEvent,
+  type LeadEvent,
   opportunityIdForBooking,
+  opportunityIdForLead,
 } from 'src/engine/avora/booking-events/booking-event.util';
-import { type BookingView } from 'src/engine/avora/booking-events/booking-view.client';
+import {
+  type BookingView,
+  type LeadView,
+} from 'src/engine/avora/booking-events/booking-view.client';
 import { type WorkspaceOrmManager } from 'src/engine/twenty-orm/workspace-orm.manager';
 import { NoteTargetWorkspaceEntity } from 'src/modules/note/standard-objects/note-target.workspace-entity';
 import { NoteWorkspaceEntity } from 'src/modules/note/standard-objects/note.workspace-entity';
@@ -19,6 +24,39 @@ const TENANT = '1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
 const REFERENCE = `booking:${TENANT}:booking/moving/22222222-2222-2222-2222-222222222222`;
 const WORKSPACE_ID = '20202020-1111-4222-8333-444455556666';
 const OPPORTUNITY_ID = opportunityIdForBooking(REFERENCE);
+const LEAD_REFERENCE = `booking:${TENANT}:lead/moving/3f0c7a52-9d1e-4b6a-8c2f-5e7d9a1b4c30`;
+const LEAD_OPPORTUNITY_ID = opportunityIdForLead(LEAD_REFERENCE);
+
+const leadEvent = (
+  name: LeadEvent['name'] = 'agreement_opened',
+  id = '0193a5b2-0000-7000-8000-000000000010',
+): LeadEvent => ({
+  id,
+  name,
+  lead: {
+    reference: LEAD_REFERENCE,
+    tenantId: TENANT,
+    module: 'moving',
+    leadId: '3f0c7a52-9d1e-4b6a-8c2f-5e7d9a1b4c30',
+  },
+  occurredAt: '2026-12-14T09:00:00Z',
+  actor: 'system:booking/funnel',
+});
+
+const makeLeadView = (overrides: Partial<LeadView> = {}): LeadView => ({
+  lead: LEAD_REFERENCE,
+  module: 'moving',
+  status: 'open',
+  booking: null,
+  contact: { name: 'Testi Asiakas', email: 'asiakas@example.test', phone: '+358401234567' },
+  move_date: '2027-03-01',
+  quoted_price: { amount: '420.5', currency: 'EUR' },
+  route: { from_city: 'Jyväskylä', to_city: 'Tampere' },
+  size: '2 rooms · 48 m²',
+  has_additional_details: true,
+  open_count: 2,
+  ...overrides,
+});
 
 const bookingEvent = (
   name: BookingEvent['name'],
@@ -55,6 +93,7 @@ const makeView = (overrides: Partial<BookingView> = {}): BookingView => ({
   source: 'google_ads',
   cancellation_reason: 'Not ready yet',
   admin_url: 'https://admin.example.test/bookings/1',
+  lead: null,
   ...overrides,
 });
 
@@ -74,20 +113,35 @@ const fakeRepository = (): FakeRepository => ({
   maximum: jest.fn().mockResolvedValue(3),
 });
 
-// An in-memory opportunity, so events can be replayed in any order.
+// In-memory opportunities by id, so events can be replayed in any order;
+// `stored.record` is the booking's own.
 const setUp = () => {
   const opportunities = fakeRepository();
-  const stored: { record: Record<string, unknown> | null } = { record: null };
+  const records = new Map<string, Record<string, unknown>>();
+  const stored = {
+    get record(): Record<string, unknown> | null {
+      return records.get(OPPORTUNITY_ID) ?? null;
+    },
+    set record(value: Record<string, unknown> | null) {
+      if (value === null) {
+        records.delete(OPPORTUNITY_ID);
+      } else {
+        records.set(OPPORTUNITY_ID, value);
+      }
+    },
+  };
 
-  opportunities.findOne.mockImplementation(async () => stored.record);
+  opportunities.findOne.mockImplementation(
+    async (options: { where: { id: string } }) => records.get(options.where.id) ?? null,
+  );
   opportunities.insert.mockImplementation(async (record: Record<string, unknown>) => {
-    stored.record = { deletedAt: null, ...record };
+    records.set(record.id as string, { deletedAt: null, ...record });
 
     return { raw: [] };
   });
   opportunities.update.mockImplementation(
-    async (_id: string, partial: Record<string, unknown>) => {
-      stored.record = { ...(stored.record ?? {}), ...partial };
+    async (id: string, partial: Record<string, unknown>) => {
+      records.set(id, { ...(records.get(id) ?? {}), ...partial });
 
       return { affected: 1 };
     },
@@ -128,7 +182,7 @@ const setUp = () => {
   );
   const repository = (entity: unknown) => repositories.get(entity) as FakeRepository;
 
-  return { writer, manager, repository, stored };
+  return { writer, manager, repository, stored, records };
 };
 
 const enumError = () =>
@@ -352,6 +406,206 @@ describe('BookingCrmWriterService', () => {
     expect(repository(OpportunityWorkspaceEntity).insert.mock.calls[0][0]).toMatchObject({
       pointOfContactId: 'person-live',
     });
+  });
+});
+
+describe('BookingCrmWriterService and leads', () => {
+  it('makes an open lead an opportunity in the quote stage, with its contact and a note', async () => {
+    const { writer, repository, records } = setUp();
+
+    const result = await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+
+    expect(result).toMatchObject({ opportunityId: LEAD_OPPORTUNITY_ID, created: true, stageApplied: true });
+    expect(records.get(LEAD_OPPORTUNITY_ID)).toMatchObject({
+      stage: 'QUOTE_SENT',
+      name: 'Moving – 2027-03-01 – Testi Asiakas',
+      amount: { amountMicros: 420_500_000, currencyCode: 'EUR' },
+    });
+    expect(repository(PersonWorkspaceEntity).insert).toHaveBeenCalledTimes(1);
+
+    const note = repository(NoteWorkspaceEntity).insert.mock.calls[0][0];
+
+    expect(note.title).toBe('Agreement opened');
+    expect(note.bodyV2.markdown).toContain(`Lead: ${LEAD_REFERENCE}`);
+  });
+
+  it('writes the booking a lead converted to on the lead\'s opportunity, never a second one', async () => {
+    const { writer, records } = setUp();
+
+    await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+    const result = await writer.write(
+      WORKSPACE_ID,
+      bookingEvent('reserved'),
+      makeView({ status: 'reserved', lead: LEAD_REFERENCE }),
+    );
+
+    expect(result.opportunityId).toBe(LEAD_OPPORTUNITY_ID);
+    expect(records.has(OPPORTUNITY_ID)).toBe(false);
+
+    // Dropped later: the booking still names its lead, so it lands there too.
+    await writer.write(
+      WORKSPACE_ID,
+      bookingEvent('dropped', '0193a5b2-0000-7000-8000-000000000011'),
+      makeView({ status: 'dropped', lead: LEAD_REFERENCE }),
+    );
+
+    expect([...records.keys()]).toEqual([LEAD_OPPORTUNITY_ID]);
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('LOST');
+  });
+
+  it('opens the lead\'s opportunity for a booking that comes first, so the lead\'s events land there', async () => {
+    const { writer, records } = setUp();
+
+    await writer.write(WORKSPACE_ID, bookingEvent('created'), makeView({ lead: LEAD_REFERENCE }));
+    await writer.writeLead(
+      WORKSPACE_ID,
+      leadEvent(),
+      makeLeadView({ status: 'converted', booking: REFERENCE }),
+    );
+
+    expect([...records.keys()]).toEqual([LEAD_OPPORTUNITY_ID]);
+    // A converted lead leaves the stage to its booking.
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('CUSTOMER');
+  });
+
+  it('keeps a booking that already has its own opportunity there, and sends its lead\'s events there', async () => {
+    const { writer, records, repository } = setUp();
+
+    await writer.write(WORKSPACE_ID, bookingEvent('created'), makeView());
+    await writer.write(
+      WORKSPACE_ID,
+      bookingEvent('rescheduled', '0193a5b2-0000-7000-8000-000000000012'),
+      makeView({ lead: LEAD_REFERENCE }),
+    );
+    await writer.writeLead(
+      WORKSPACE_ID,
+      leadEvent(),
+      makeLeadView({ status: 'converted', booking: REFERENCE }),
+    );
+
+    expect([...records.keys()]).toEqual([OPPORTUNITY_ID]);
+
+    const targets = repository(NoteTargetWorkspaceEntity).insert.mock.calls.map(
+      (call) => call[0].targetOpportunityId,
+    );
+
+    expect(new Set(targets)).toEqual(new Set([OPPORTUNITY_ID]));
+  });
+
+  it('ignores a lead of another tenant named by a booking', async () => {
+    const { writer } = setUp();
+    const otherTenantLead = LEAD_REFERENCE.replace(TENANT, '0b6f7c3e-2a59-4d8e-9a43-1f2e3d4c5b6a');
+
+    const result = await writer.write(
+      WORKSPACE_ID,
+      bookingEvent('created'),
+      makeView({ lead: otherTenantLead }),
+    );
+
+    expect(result.opportunityId).toBe(OPPORTUNITY_ID);
+  });
+
+  it('puts a reopened lead back in the quote stage after its booking was cancelled', async () => {
+    const { writer, records } = setUp();
+
+    await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+    await writer.write(
+      WORKSPACE_ID,
+      bookingEvent('cancelled'),
+      makeView({ status: 'cancelled', lead: LEAD_REFERENCE }),
+    );
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('FOLLOW_UP');
+
+    await writer.writeLead(
+      WORKSPACE_ID,
+      leadEvent('agreement_opened', '0193a5b2-0000-7000-8000-000000000013'),
+      makeLeadView({ status: 'open' }),
+    );
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('QUOTE_SENT');
+  });
+
+  it('never links a booking to a lead named only by the event, not by the view', async () => {
+    const { writer, records } = setUp();
+
+    await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+    const result = await writer.write(
+      WORKSPACE_ID,
+      {
+        ...bookingEvent('created'),
+        lead: {
+          reference: LEAD_REFERENCE,
+          tenantId: TENANT,
+          module: 'moving',
+          leadId: '3f0c7a52-9d1e-4b6a-8c2f-5e7d9a1b4c30',
+        },
+      },
+      makeView({ lead: null }),
+    );
+
+    expect(result.opportunityId).toBe(OPPORTUNITY_ID);
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('QUOTE_SENT');
+  });
+
+  it('falls back to the booking\'s own opportunity when its lead\'s was trashed', async () => {
+    const { writer, records, repository } = setUp();
+
+    records.set(LEAD_OPPORTUNITY_ID, { id: LEAD_OPPORTUNITY_ID, deletedAt: '2026-12-01T00:00:00Z' });
+
+    const result = await writer.write(
+      WORKSPACE_ID,
+      bookingEvent('created'),
+      makeView({ lead: LEAD_REFERENCE }),
+    );
+
+    expect(result).toMatchObject({ opportunityId: OPPORTUNITY_ID, created: true });
+    expect(records.get(OPPORTUNITY_ID)?.stage).toBe('CUSTOMER');
+    // The trashed one stays as the person left it.
+    expect(records.get(LEAD_OPPORTUNITY_ID)).toEqual({
+      id: LEAD_OPPORTUNITY_ID,
+      deletedAt: '2026-12-01T00:00:00Z',
+    });
+    expect(repository(NoteTargetWorkspaceEntity).insert.mock.calls[0][0].targetOpportunityId).toBe(
+      OPPORTUNITY_ID,
+    );
+
+    // Later events of the booking stay there.
+    await writer.write(
+      WORKSPACE_ID,
+      bookingEvent('cancelled', '0193a5b2-0000-7000-8000-000000000014'),
+      makeView({ status: 'cancelled', lead: LEAD_REFERENCE }),
+    );
+    expect(records.get(OPPORTUNITY_ID)?.stage).toBe('FOLLOW_UP');
+  });
+
+  it('does not follow a converted booking of another module', async () => {
+    const { writer, records } = setUp();
+    const removalBooking = REFERENCE.replace('/moving/', '/removal/');
+
+    records.set(opportunityIdForBooking(removalBooking), {
+      id: opportunityIdForBooking(removalBooking),
+      deletedAt: null,
+      stage: 'CUSTOMER',
+    });
+
+    const result = await writer.writeLead(
+      WORKSPACE_ID,
+      leadEvent(),
+      makeLeadView({ status: 'converted', booking: removalBooking }),
+    );
+
+    expect(result.opportunityId).toBe(LEAD_OPPORTUNITY_ID);
+  });
+
+  it('leaves a lead\'s opportunity a person deleted alone', async () => {
+    const { writer, repository, records } = setUp();
+
+    records.set(LEAD_OPPORTUNITY_ID, { id: LEAD_OPPORTUNITY_ID, deletedAt: '2026-12-01T00:00:00Z' });
+
+    const result = await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+
+    expect(result).toMatchObject({ created: false, personId: null });
+    expect(repository(PersonWorkspaceEntity).insert).not.toHaveBeenCalled();
+    expect(repository(NoteWorkspaceEntity).insert).not.toHaveBeenCalled();
   });
 });
 

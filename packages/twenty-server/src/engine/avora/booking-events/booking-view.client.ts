@@ -1,9 +1,12 @@
 import { readFileSync } from 'fs';
 
+import { isDefined } from 'twenty-shared/utils';
+
 import {
   type BookingModule,
   INVISIBLE_CHARACTERS,
   isUuid,
+  parseLeadReference,
 } from 'src/engine/avora/booking-events/booking-event.util';
 
 // A DNS host name: dot-separated labels of letters, digits and inner hyphens.
@@ -45,13 +48,35 @@ export type BookingView = {
   source: string | null;
   cancellation_reason: string | null;
   admin_url: string | null;
+  // The lead the booking converted from, kept by the booking service for
+  // good: a booking event writes to that lead's opportunity.
+  lead: string | null;
 };
 
-// `code` is the error code the receiver answers with when not retryable.
-export type BookingViewResult =
-  | { ok: true; view: BookingView }
+// The same contact and sales summary for a lead, before any booking exists.
+export type LeadView = {
+  lead: string;
+  module: BookingModule;
+  status: 'open' | 'converted';
+  // The booking the lead converted to, when it did.
+  booking: string | null;
+  contact: { name: string | null; email: string | null; phone: string | null };
+  move_date: string | null;
+  quoted_price: { amount: string; currency: string } | null;
+  route: { from_city: string | null; to_city: string | null } | null;
+  size: string | null;
+  has_additional_details: boolean | null;
+  open_count: number | null;
+};
+
+type FailedRead =
   | { ok: false; retryable: true; reason: string }
   | { ok: false; retryable: false; code: string; reason: string };
+
+// `code` is the error code the receiver answers with when not retryable.
+export type BookingViewResult = { ok: true; view: BookingView } | FailedRead;
+
+export type LeadViewResult = { ok: true; view: LeadView } | FailedRead;
 
 export type BookingViewTenantConfig = {
   tenantId: string;
@@ -60,6 +85,8 @@ export type BookingViewTenantConfig = {
   clientId: string;
   clientSecretFile: string;
   adminHosts: string[];
+  // Where the tenant's leads are read; without it, lead events are final.
+  leadViewUrl?: string;
 };
 
 export class BookingViewConfigError extends Error {}
@@ -69,6 +96,13 @@ const TOKEN_EXPIRY_MARGIN_MS = 30_000;
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 // The only query parameter an admin link may carry.
 const ADMIN_URL_QUERY_KEYS = new Set(['vertical']);
+
+const MALFORMED = {
+  ok: false,
+  retryable: false,
+  code: 'view_malformed',
+  reason: 'view is malformed',
+} as const;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -107,7 +141,8 @@ const requireHttpsUrl = (index: number, entry: Record<string, unknown>, key: str
 
 // One entry per tenant whose booking service this server reads:
 // [{"tenant_id", "view_url", "token_url", "client_id", "client_secret_file",
-// "admin_hosts": ["admin.example.com"]}]. Absent: no tenant has credentials.
+// "admin_hosts": ["admin.example.com"], "lead_view_url" (optional)}].
+// Absent: no tenant has credentials.
 // Present but invalid: the server does not start.
 const readSecretFile = (path: string): string => readFileSync(path, 'utf8').trim();
 
@@ -202,6 +237,9 @@ export const parseBookingViewClients = (
       clientId: requireString(index, entry, 'client_id'),
       clientSecretFile,
       adminHosts: adminHosts.map((host) => host.toLowerCase()),
+      ...(entry.lead_view_url !== undefined
+        ? { leadViewUrl: requireHttpsUrl(index, entry, 'lead_view_url') }
+        : {}),
     });
   });
 
@@ -269,6 +307,15 @@ export const parseBookingView = (body: unknown): BookingView | undefined => {
     return undefined;
   }
 
+  // The view is the only source of a booking's lead link: a lead that is
+  // there but not a lead reference makes the whole view malformed.
+  const hasLead = body.lead !== undefined && body.lead !== null;
+  const lead = hasLead ? parseLeadReference(body.lead) : undefined;
+
+  if (hasLead && lead === undefined) {
+    return undefined;
+  }
+
   const contact = isRecord(body.contact) ? body.contact : {};
   const price = isRecord(body.quoted_price) ? body.quoted_price : undefined;
   const route = isRecord(body.route) ? body.route : undefined;
@@ -306,6 +353,59 @@ export const parseBookingView = (body: unknown): BookingView | undefined => {
     source: stringOrNull(body.source),
     cancellation_reason: stringOrNull(body.cancellation_reason),
     admin_url: stringOrNull(body.admin_url),
+    lead: lead?.reference ?? null,
+  };
+};
+
+const priceOrNull = (value: unknown) =>
+  isRecord(value) && typeof value.amount === 'string' && typeof value.currency === 'string'
+    ? { amount: value.amount, currency: value.currency }
+    : null;
+
+const routeOrNull = (value: unknown) =>
+  isRecord(value)
+    ? { from_city: stringOrNull(value.from_city), to_city: stringOrNull(value.to_city) }
+    : null;
+
+// undefined: the view is malformed.
+export const parseLeadView = (body: unknown): LeadView | undefined => {
+  if (!isRecord(body) || parseLeadReference(body.lead) === undefined) {
+    return undefined;
+  }
+
+  if (body.module !== 'moving' && body.module !== 'removal') {
+    return undefined;
+  }
+
+  if (body.status !== 'open' && body.status !== 'converted') {
+    return undefined;
+  }
+
+  const moveDate = body.move_date;
+
+  if (moveDate !== null && moveDate !== undefined && !isCalendarDate(moveDate)) {
+    return undefined;
+  }
+
+  const contact = isRecord(body.contact) ? body.contact : {};
+
+  return {
+    lead: body.lead as string,
+    module: body.module,
+    status: body.status,
+    booking: stringOrNull(body.booking),
+    contact: {
+      name: stringOrNull(contact.name),
+      email: stringOrNull(contact.email),
+      phone: phoneOrNull(contact.phone),
+    },
+    move_date: typeof moveDate === 'string' ? moveDate : null,
+    quoted_price: priceOrNull(body.quoted_price),
+    route: routeOrNull(body.route),
+    size: stringOrNull(body.size),
+    has_additional_details:
+      typeof body.has_additional_details === 'boolean' ? body.has_additional_details : null,
+    open_count: typeof body.open_count === 'number' ? body.open_count : null,
   };
 };
 
@@ -329,6 +429,56 @@ export class BookingViewClient {
     module: BookingModule,
     bookingId: string,
   ): Promise<BookingViewResult> {
+    const body = await this.fetchView(
+      bookingViewUrl(this.config.viewUrl, module, bookingId),
+      'booking_not_found',
+    );
+
+    if (!body.ok) {
+      return body;
+    }
+
+    const view = parseBookingView(body.body);
+
+    if (view === undefined) {
+      return MALFORMED;
+    }
+
+    return {
+      ok: true,
+      view: { ...view, admin_url: allowedAdminUrl(view.admin_url, this.config.adminHosts) },
+    };
+  }
+
+  async readLead(module: BookingModule, leadId: string): Promise<LeadViewResult> {
+    // Final: nothing changes until a person configures it.
+    if (!isDefined(this.config.leadViewUrl)) {
+      return {
+        ok: false,
+        retryable: false,
+        code: 'no_lead_view_for_tenant',
+        reason: 'no lead_view_url',
+      };
+    }
+
+    const body = await this.fetchView(
+      bookingViewUrl(this.config.leadViewUrl, module, leadId),
+      'lead_not_found',
+    );
+
+    if (!body.ok) {
+      return body;
+    }
+
+    const view = parseLeadView(body.body);
+
+    return view === undefined ? MALFORMED : { ok: true, view };
+  }
+
+  private async fetchView(
+    url: string,
+    notFoundCode: string,
+  ): Promise<{ ok: true; body: unknown } | FailedRead> {
     let accessToken: string;
 
     try {
@@ -340,16 +490,13 @@ export class BookingViewClient {
     let response: Response;
 
     try {
-      response = await this.fetchFunction(
-        bookingViewUrl(this.config.viewUrl, module, bookingId),
-        {
-          headers: {
-            Accept: 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-          },
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      response = await this.fetchFunction(url, {
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${accessToken}`,
         },
-      );
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
     } catch {
       return { ok: false, retryable: true, reason: 'unreachable' };
     }
@@ -370,11 +517,11 @@ export class BookingViewClient {
     }
 
     if (response.status === 404) {
-      // The booking does not exist (any more) for this tenant: final.
+      // The record does not exist (any more) for this tenant: final.
       return {
         ok: false,
         retryable: false,
-        code: 'booking_not_found',
+        code: notFoundCode,
         reason: 'view answered 404',
       };
     }
@@ -383,10 +530,8 @@ export class BookingViewClient {
       return { ok: false, retryable: true, reason: `view answered ${response.status}` };
     }
 
-    let body: unknown;
-
     try {
-      body = await response.json();
+      return { ok: true, body: await response.json() };
     } catch {
       return {
         ok: false,
@@ -395,22 +540,6 @@ export class BookingViewClient {
         reason: 'view is not JSON',
       };
     }
-
-    const view = parseBookingView(body);
-
-    if (view === undefined) {
-      return {
-        ok: false,
-        retryable: false,
-        code: 'view_malformed',
-        reason: 'view is malformed',
-      };
-    }
-
-    return {
-      ok: true,
-      view: { ...view, admin_url: allowedAdminUrl(view.admin_url, this.config.adminHosts) },
-    };
   }
 
   private async accessToken(): Promise<string> {

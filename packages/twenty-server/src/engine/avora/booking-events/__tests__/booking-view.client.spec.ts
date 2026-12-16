@@ -6,6 +6,7 @@ import {
   isCalendarDate,
   parseBookingView,
   parseBookingViewClients,
+  parseLeadView,
   type BookingViewTenantConfig,
 } from 'src/engine/avora/booking-events/booking-view.client';
 
@@ -244,5 +245,109 @@ describe('parseBookingViewClients', () => {
     } catch (error) {
       expect(String(error)).not.toContain('secret-value-should-not-appear');
     }
+  });
+});
+
+describe('leads', () => {
+  const LEAD = `booking:${TENANT}:lead/moving/3f0c7a52-9d1e-4b6a-8c2f-5e7d9a1b4c30`;
+  const leadBody = (overrides: Record<string, unknown> = {}) => ({
+    lead: LEAD,
+    module: 'moving',
+    status: 'open',
+    booking: null,
+    contact: { name: 'Testi', email: 'testi@example.test', phone: '+358\u200b401234567' },
+    move_date: '2027-03-01',
+    quoted_price: { amount: '363.95', currency: 'EUR' },
+    route: { from_city: 'Jyväskylä', to_city: 'Tampere' },
+    size: '2 rooms · 45 m²',
+    has_additional_details: true,
+    open_count: 2,
+    ...overrides,
+  });
+  const leadClient = (leadViewUrl: string | undefined, viewResponse: () => Response) => {
+    const calls: string[] = [];
+    const leadConfig = { ...config, ...(leadViewUrl !== undefined ? { leadViewUrl } : {}) };
+    const fetchFunction = jest.fn(async (url: string | URL | Request) => {
+      const target = String(url);
+
+      calls.push(target);
+
+      return target === config.tokenUrl
+        ? jsonResponse(200, { access_token: 'access', expires_in: 300 })
+        : viewResponse();
+    }) as unknown as typeof fetch;
+
+    return {
+      client: new BookingViewClient(leadConfig, fetchFunction, () => 1_800_000_000_000, () => 'secret'),
+      calls,
+    };
+  };
+  const LEAD_URL = 'https://booking.example.test/api/internal/v1/crm/leads';
+
+  it('reads a lead from the tenant\'s lead view', async () => {
+    const { client, calls } = leadClient(LEAD_URL, () => jsonResponse(200, leadBody()));
+
+    const result = await client.readLead('moving', '3f0c7a52-9d1e-4b6a-8c2f-5e7d9a1b4c30');
+
+    expect(calls[1]).toBe(`${LEAD_URL}/moving/3f0c7a52-9d1e-4b6a-8c2f-5e7d9a1b4c30`);
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.view).toMatchObject({ lead: LEAD, status: 'open', open_count: 2 });
+      expect(result.view.contact.phone).toBe('+358401234567');
+    }
+  });
+
+  it('is final without a lead view, for an unknown lead and for a malformed one', async () => {
+    const none = await leadClient(undefined, () => jsonResponse(200, leadBody())).client.readLead('moving', 'x');
+
+    expect(none).toMatchObject({ ok: false, retryable: false, code: 'no_lead_view_for_tenant' });
+
+    const missing = await leadClient(LEAD_URL, () => jsonResponse(404, {})).client.readLead('moving', 'x');
+
+    expect(missing).toMatchObject({ ok: false, retryable: false, code: 'lead_not_found' });
+
+    for (const body of [leadBody({ lead: 'booking:x:lead/moving/digest' }), leadBody({ status: 'won' })]) {
+      const malformed = await leadClient(LEAD_URL, () => jsonResponse(200, body)).client.readLead('moving', 'x');
+
+      expect(malformed).toMatchObject({ ok: false, retryable: false, code: 'view_malformed' });
+    }
+
+    expect(parseLeadView(leadBody({ move_date: '2026-02-31' }))).toBeUndefined();
+  });
+
+  it('reads a booking view\'s lead, and refuses the whole view when the lead is malformed', async () => {
+    expect(parseBookingView(viewBody({ lead: LEAD }))?.lead).toBe(LEAD);
+    expect(parseBookingView(viewBody())?.lead).toBeNull();
+    expect(parseBookingView(viewBody({ lead: null }))?.lead).toBeNull();
+    expect(parseBookingView(viewBody({ lead: 'some-digest' }))).toBeUndefined();
+    expect(parseBookingView(viewBody({ lead: 42 }))).toBeUndefined();
+
+    const { client } = makeClient(() => jsonResponse(200, viewBody({ lead: 'some-digest' })));
+
+    await expect(client.read('moving', '22222222-2222-2222-2222-222222222222')).resolves.toMatchObject({
+      ok: false,
+      retryable: false,
+      code: 'view_malformed',
+    });
+  });
+
+  it('reads an optional https lead_view_url per tenant', () => {
+    const entry = {
+      tenant_id: TENANT,
+      view_url: 'https://booking.example.test/api/internal/v1/crm/bookings',
+      token_url: 'https://id.example.test/token',
+      client_id: 'crm',
+      client_secret_file: '/run/secrets/crm',
+    };
+    const parse = (extra: Record<string, unknown>) =>
+      parseBookingViewClients(
+        { AVORA_BOOKING_VIEW_CLIENTS: JSON.stringify([{ ...entry, ...extra }]) },
+        () => 'secret',
+      );
+
+    expect(parse({}).get(TENANT)?.leadViewUrl).toBeUndefined();
+    expect(parse({ lead_view_url: `${LEAD_URL}/` }).get(TENANT)?.leadViewUrl).toBe(LEAD_URL);
+    expect(() => parse({ lead_view_url: 'http://booking.example.test/leads' })).toThrow('lead_view_url');
   });
 });
