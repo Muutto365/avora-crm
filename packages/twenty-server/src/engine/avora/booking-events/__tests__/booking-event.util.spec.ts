@@ -1,6 +1,7 @@
 import {
   BOOKING_EVENT_NAMES,
   NOTE_TITLE_FOR_EVENT,
+  NOTE_TITLE_FOR_LEAD_EVENT,
   opportunityIdForBooking,
   opportunityName,
   parseBookingEvent,
@@ -282,5 +283,23 @@ describe('lead events', () => {
     expect(() =>
       readBookingLeadEventTypePrefix({ AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX: 'Not A Prefix' }),
     ).toThrow('AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX');
+  });
+});
+
+describe('business removal request events', () => {
+  it('reads lead.b2b_requested under the lead prefix', () => {
+    const lead = `booking:${TENANT}:lead/removal/7c2e9a10-4b3d-4f6e-9a1b-2c3d4e5f6a7b`;
+    const parsed = parseBookingEvent(
+      event({
+        type: 'com.example.booking.lead.b2b_requested',
+        subject: lead,
+        data: { lead, module: 'removal', occurred_at: '2026-12-16T09:00:00Z', actor: 'system:booking/funnel' },
+      }),
+      PREFIX,
+      'com.example.booking.lead.',
+    );
+
+    expect(parsed.kind === 'lead' && parsed.event.name).toBe('b2b_requested');
+    expect(NOTE_TITLE_FOR_LEAD_EVENT.b2b_requested).toBe('Business removal request');
   });
 });

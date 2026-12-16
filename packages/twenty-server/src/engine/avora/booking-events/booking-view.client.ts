@@ -54,10 +54,13 @@ export type BookingView = {
 };
 
 // The same contact and sales summary for a lead, before any booking exists.
+// A business removal request (kind `b2b_request`) adds its company, the
+// price range and the inspection the business asked for.
 export type LeadView = {
   lead: string;
+  kind: 'agreement' | 'b2b_request' | null;
   module: BookingModule;
-  status: 'open' | 'converted';
+  status: 'open' | 'converted' | 'closed';
   // The booking the lead converted to, when it did.
   booking: string | null;
   contact: { name: string | null; email: string | null; phone: string | null };
@@ -67,6 +70,9 @@ export type LeadView = {
   size: string | null;
   has_additional_details: boolean | null;
   open_count: number | null;
+  company: { name: string | null; business_id: string | null } | null;
+  price_range: { low: string; high: string; currency: string; vat_included: boolean } | null;
+  inspection: { date: string; window: string | null } | null;
 };
 
 type FailedRead =
@@ -377,9 +383,18 @@ export const parseLeadView = (body: unknown): LeadView | undefined => {
     return undefined;
   }
 
-  if (body.status !== 'open' && body.status !== 'converted') {
+  if (body.status !== 'open' && body.status !== 'converted' && body.status !== 'closed') {
     return undefined;
   }
+
+  const inspection = isRecord(body.inspection) ? body.inspection : undefined;
+
+  if (inspection !== undefined && !isCalendarDate(inspection.date)) {
+    return undefined;
+  }
+
+  const company = isRecord(body.company) ? body.company : undefined;
+  const range = isRecord(body.price_range) ? body.price_range : undefined;
 
   const moveDate = body.move_date;
 
@@ -391,6 +406,7 @@ export const parseLeadView = (body: unknown): LeadView | undefined => {
 
   return {
     lead: body.lead as string,
+    kind: body.kind === 'agreement' || body.kind === 'b2b_request' ? body.kind : null,
     module: body.module,
     status: body.status,
     booking: stringOrNull(body.booking),
@@ -406,6 +422,26 @@ export const parseLeadView = (body: unknown): LeadView | undefined => {
     has_additional_details:
       typeof body.has_additional_details === 'boolean' ? body.has_additional_details : null,
     open_count: typeof body.open_count === 'number' ? body.open_count : null,
+    company:
+      company !== undefined
+        ? { name: stringOrNull(company.name), business_id: stringOrNull(company.business_id) }
+        : null,
+    price_range:
+      range !== undefined &&
+      typeof range.low === 'string' &&
+      typeof range.high === 'string' &&
+      typeof range.currency === 'string'
+        ? {
+            low: range.low,
+            high: range.high,
+            currency: range.currency,
+            vat_included: range.vat_included === true,
+          }
+        : null,
+    inspection:
+      inspection !== undefined
+        ? { date: inspection.date as string, window: stringOrNull(inspection.window) }
+        : null,
   };
 };
 
