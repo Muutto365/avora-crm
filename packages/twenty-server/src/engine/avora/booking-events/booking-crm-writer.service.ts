@@ -211,7 +211,7 @@ const businessLines = (view: LeadView): [string, string | null][] => {
     view.price_range === null
       ? null
       : `${view.price_range.low}–${view.price_range.high} ${view.price_range.currency}` +
-        (view.price_range.vat_included ? '' : ' (VAT excluded)');
+        (view.price_range.vat_included ? '' : ', VAT excluded');
   const inspection =
     view.inspection === null
       ? null

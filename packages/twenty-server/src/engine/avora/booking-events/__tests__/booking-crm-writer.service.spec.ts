@@ -685,7 +685,7 @@ describe('BookingCrmWriterService and business removal requests', () => {
 
     expect(task.bodyV2.markdown).toContain('Company: Testi Oy, 1572860-0');
     expect(task.bodyV2.markdown).toContain('Inspection requested: 2027-01-12, aamupaiva');
-    expect(task.bodyV2.markdown).toContain('Price range: 300–450 EUR (VAT excluded)');
+    expect(task.bodyV2.markdown).toContain('Price range: 300–450 EUR, VAT excluded');
     expect(repository(TaskTargetWorkspaceEntity).insert.mock.calls[0][0]).toMatchObject({
       taskId: task.id,
       targetOpportunityId: B2B_OPPORTUNITY_ID,
