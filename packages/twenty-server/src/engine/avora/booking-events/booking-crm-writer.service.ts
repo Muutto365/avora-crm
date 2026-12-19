@@ -7,6 +7,9 @@ import { v4 } from 'uuid';
 import {
   type BookingEvent,
   type BookingModule,
+  BUSINESS_REQUEST_CLOSED_STAGE,
+  BUSINESS_REQUEST_OPEN_STAGE,
+  BUSINESS_REQUEST_TASK_TITLE,
   LEAD_OPEN_STAGE,
   type LeadEvent,
   NOTE_TITLE_FOR_EVENT,
@@ -31,6 +34,8 @@ import { NoteTargetWorkspaceEntity } from 'src/modules/note/standard-objects/not
 import { NoteWorkspaceEntity } from 'src/modules/note/standard-objects/note.workspace-entity';
 import { OpportunityWorkspaceEntity } from 'src/modules/opportunity/standard-objects/opportunity.workspace-entity';
 import { PersonWorkspaceEntity } from 'src/modules/person/standard-objects/person.workspace-entity';
+import { TaskTargetWorkspaceEntity } from 'src/modules/task/standard-objects/task-target.workspace-entity';
+import { TaskWorkspaceEntity } from 'src/modules/task/standard-objects/task.workspace-entity';
 
 export type BookingWriteResult = {
   opportunityId: string;
@@ -191,6 +196,49 @@ export const noteBody = (
   return lines.join('\n');
 };
 
+// A business request's own facts, for its note and its task: who to contact
+// and what they asked for. Values go through noteValue like every other.
+const businessLines = (view: LeadView): [string, string | null][] => {
+  if (view.kind !== 'b2b_request') {
+    return [];
+  }
+
+  const company =
+    view.company === null
+      ? null
+      : [view.company.name, view.company.business_id].filter(isDefined).join(', ');
+  const range =
+    view.price_range === null
+      ? null
+      : `${view.price_range.low}–${view.price_range.high} ${view.price_range.currency}` +
+        (view.price_range.vat_included ? '' : ', VAT excluded');
+  const inspection =
+    view.inspection === null
+      ? null
+      : [view.inspection.date, view.inspection.window].filter(isDefined).join(', ');
+
+  return [
+    ['Company', company],
+    ['Contact', view.contact.name],
+    ['Email', view.contact.email],
+    ['Phone', view.contact.phone],
+    ['Price range', range],
+    ['Inspection requested', inspection],
+  ];
+};
+
+export const businessTaskBody = (event: LeadEvent, view: LeadView): string => {
+  const lines: string[] = [`Lead: ${noteValue(event.lead.reference)}`];
+
+  businessLines(view).forEach(([label, value]) => {
+    if (isDefined(value) && value.trim().length > 0) {
+      lines.push(`${label}: ${noteValue(value)}`);
+    }
+  });
+
+  return lines.join('\n');
+};
+
 export const leadNoteBody = (
   event: LeadEvent,
   view: LeadView,
@@ -204,6 +252,7 @@ export const leadNoteBody = (
   };
 
   add('Status', view.status);
+  businessLines(view).forEach(([label, value]) => add(label, value));
   add('Date', view.move_date);
 
   if (view.route !== null) {
@@ -231,11 +280,29 @@ export const leadNoteBody = (
   return lines.join('\n');
 };
 
+// The stage a lead event derives. An open agreement lead is a quote sent; a
+// business request waits for a person to call; a closed request is lost; a
+// converted lead leaves the stage to its booking's events.
+const leadStage = (view: LeadView, isBusinessRequest: boolean): string | undefined => {
+  if (view.status === 'converted') {
+    return undefined;
+  }
+
+  if (isBusinessRequest) {
+    return view.status === 'closed' ? BUSINESS_REQUEST_CLOSED_STAGE : BUSINESS_REQUEST_OPEN_STAGE;
+  }
+
+  return view.status === 'open' ? LEAD_OPEN_STAGE : undefined;
+};
+
 // What one event writes to one opportunity.
 type OpportunityWrite = {
   opportunityId: string;
   module: BookingModule;
   view: DealView;
+  // The opportunity's name when it is created; by default the module, the
+  // date and the contact's name.
+  name?: string;
   // undefined: this event leaves the stage alone.
   stage: string | undefined;
   noteId: string;
@@ -361,17 +428,70 @@ export class BookingCrmWriterService {
       }
     }
 
-    return this.writeOpportunity({
+    const isBusinessRequest = event.name === 'b2b_requested' && view.kind === 'b2b_request';
+    const result = await this.writeOpportunity({
       opportunityId,
       module: event.lead.module,
       view,
-      // An open lead is a quote sent; a converted one leaves the stage to its
-      // booking's events.
-      stage: view.status === 'open' ? LEAD_OPEN_STAGE : undefined,
+      ...(isBusinessRequest
+        ? { name: opportunityName(event.lead.module, view.move_date, view.company?.name ?? view.contact.name) }
+        : {}),
+      stage: leadStage(view, isBusinessRequest),
       noteId: stableId(`${event.lead.reference}#${event.id}`),
       noteTitle: NOTE_TITLE_FOR_LEAD_EVENT[event.name],
       noteBody: (derivedStage) => leadNoteBody(event, view, derivedStage),
     });
+
+    if (isBusinessRequest) {
+      await this.ensureBusinessTask(event, view, result.opportunityId);
+    }
+
+    return result;
+  }
+
+  // One follow-up task per business request: its id is derived from the
+  // lead, so a replay finds it (also once done or trashed: never a second).
+  // None for an opportunity a person trashed.
+  private async ensureBusinessTask(
+    event: LeadEvent,
+    view: LeadView,
+    opportunityId: string,
+  ): Promise<void> {
+    const opportunity = await this.findOpportunity(opportunityId);
+
+    if (!isDefined(opportunity) || isDefined(opportunity.deletedAt)) {
+      return;
+    }
+
+    const taskRepository = this.workspaceOrmManager.getRepository(TaskWorkspaceEntity, {
+      shouldBypassPermissionChecks: true,
+    });
+    const taskTargetRepository = this.workspaceOrmManager.getRepository(
+      TaskTargetWorkspaceEntity,
+      { shouldBypassPermissionChecks: true },
+    );
+    const taskId = stableId(`${event.lead.reference}#task`);
+    const position = ((await taskRepository.maximum('position', undefined)) ?? 0) + 1;
+
+    await taskRepository.insert(
+      {
+        id: taskId,
+        title: BUSINESS_REQUEST_TASK_TITLE,
+        bodyV2: { blocknote: null, markdown: businessTaskBody(event, view) },
+        status: 'TODO',
+        position,
+        createdBy: CREATED_BY,
+      },
+      { onConflictDoNothing: true },
+    );
+    await taskTargetRepository.insert(
+      {
+        id: stableId(`${taskId}#target`),
+        taskId,
+        targetOpportunityId: opportunityId,
+      },
+      { onConflictDoNothing: true },
+    );
   }
 
   private async writeOpportunity(
@@ -402,7 +522,7 @@ export class BookingCrmWriterService {
         ((await opportunityRepository.maximum('position', undefined)) ?? 0) + 1;
       const record = {
         id: opportunityId,
-        name: opportunityName(write.module, view.move_date, view.contact.name),
+        name: write.name ?? opportunityName(write.module, view.move_date, view.contact.name),
         position,
         createdBy: CREATED_BY,
         ...curated,
