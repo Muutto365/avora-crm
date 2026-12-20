@@ -338,9 +338,12 @@ export class AvoraProvisioningService {
 
     this.logger.log(`Activating workspace ${workspace.id}`);
 
+    // A tenant's workspace holds that business's own records only: none of
+    // upstream's example companies, people and opportunities.
     await this.workspaceService.activateWorkspace(
       fromUserEntityToFlat(user),
       workspace,
+      { prefillSampleRecords: false },
     );
   }
 
