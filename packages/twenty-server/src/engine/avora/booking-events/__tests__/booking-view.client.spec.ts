@@ -141,6 +141,51 @@ describe('BookingViewClient', () => {
 
     expect(calls.filter((url) => url === config.tokenUrl)).toHaveLength(1);
   });
+
+  it('never follows a redirect from the view or the token endpoint', async () => {
+    const seen: { url: string; init: RequestInit | undefined }[] = [];
+    const fetchFunction = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      seen.push({ url: String(url), init });
+
+      return String(url) === config.tokenUrl
+        ? jsonResponse(200, { access_token: 'access', expires_in: 300 })
+        : jsonResponse(200, viewBody());
+    }) as unknown as typeof fetch;
+    const client = new BookingViewClient(config, fetchFunction, () => 1_800_000_000_000, () => 'secret');
+
+    await client.read('moving', '1');
+
+    const token = seen.find((call) => call.url === config.tokenUrl);
+    const view = seen.find((call) => call.url !== config.tokenUrl);
+
+    // The token request carries the client secret: a 307/308 must not re-send it.
+    expect(token?.init?.redirect).toBe('error');
+    // The view request carries the bearer token and personal data.
+    expect(view?.init?.redirect).toBe('error');
+  });
+
+  it.each([
+    ['the token endpoint', true],
+    ['the view', false],
+  ])('treats a redirect refused by fetch at %s as a retryable failed read', async (_where, atToken) => {
+    const fetchFunction = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const isToken = String(url) === config.tokenUrl;
+
+      if (isToken === atToken && init?.redirect === 'error') {
+        // What fetch does with redirect: 'error' when the answer is a 3xx.
+        throw new TypeError('fetch failed: unexpected redirect');
+      }
+
+      return isToken
+        ? jsonResponse(200, { access_token: 'access', expires_in: 300 })
+        : jsonResponse(200, viewBody());
+    }) as unknown as typeof fetch;
+    const client = new BookingViewClient(config, fetchFunction, () => 1_800_000_000_000, () => 'secret');
+
+    const result = await client.read('moving', '1');
+
+    expect(result).toMatchObject({ ok: false, retryable: true, reason: atToken ? 'token' : 'unreachable' });
+  });
 });
 
 describe('admin links', () => {
@@ -233,6 +278,11 @@ describe('parseBookingViewClients', () => {
       { view_url: 'http://booking.example.test/api' },
       { view_url: 'http://booking.svc.example.test/api' },
       { view_url: 'http://a.b.c.svc.cluster.local/api' },
+      // The pattern is anchored at the end: a public name that merely
+      // contains a Service-shaped prefix is refused.
+      { view_url: 'http://x.y.svc.example.test/api' },
+      { view_url: 'http://x.y.svc.cluster.local.example.test/api' },
+      { lead_view_url: 'http://x.y.svc.cluster.local.example.test/leads' },
       { lead_view_url: 'http://booking.example.test/leads' },
       { token_url: 'http://keycloak.keycloak.svc.cluster.local:8080/token' },
     ]) {
@@ -243,6 +293,17 @@ describe('parseBookingViewClients', () => {
     expect(() =>
       parse({ view_url: 'http://u:p@booking.booking.svc.cluster.local:8000/api' }, 'true'),
     ).toThrow('may not carry credentials');
+
+    // With the flag off too, and on https and the token URL.
+    expect(() => parse({ view_url: 'https://u:p@booking.example.test/api' })).toThrow(
+      'may not carry credentials',
+    );
+    expect(() => parse({ view_url: 'https://u@booking.example.test/api' }, 'false')).toThrow(
+      'may not carry credentials',
+    );
+    expect(() => parse({ token_url: 'https://u:p@id.example.test/token' })).toThrow(
+      'may not carry credentials',
+    );
   });
 
   it('refuses a malformed AVORA_BOOKING_VIEW_ALLOW_CLUSTER_HTTP', () => {

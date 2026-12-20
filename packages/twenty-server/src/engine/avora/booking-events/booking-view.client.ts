@@ -575,6 +575,9 @@ export class BookingViewClient {
           Accept: 'application/json',
           Authorization: `Bearer ${accessToken}`,
         },
+        // Never follow a redirect: it would carry the bearer token and the
+        // view's personal data to wherever the answer points.
+        redirect: 'error',
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch {
@@ -640,6 +643,9 @@ export class BookingViewClient {
         client_id: this.config.clientId,
         client_secret: secret,
       }).toString(),
+      // Never follow a redirect: a 307 or 308 would send the client secret
+      // again, to wherever the answer points.
+      redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
 
