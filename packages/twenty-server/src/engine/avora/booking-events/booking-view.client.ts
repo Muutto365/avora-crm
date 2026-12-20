@@ -126,7 +126,17 @@ const requireString = (index: number, entry: Record<string, unknown>, key: strin
   return value.trim();
 };
 
-const requireHttpsUrl = (index: number, entry: Record<string, unknown>, key: string): string => {
+// A Kubernetes Service name inside the cluster: <service>.<namespace>.svc
+// or the same under .svc.cluster.local.
+const CLUSTER_SERVICE_HOST_PATTERN =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.svc(?:\.cluster\.local)?$/;
+
+const requireHttpsUrl = (
+  index: number,
+  entry: Record<string, unknown>,
+  key: string,
+  allowClusterHttp = false,
+): string => {
   const value = requireString(index, entry, key);
   let url: URL;
 
@@ -137,12 +147,45 @@ const requireHttpsUrl = (index: number, entry: Record<string, unknown>, key: str
   }
 
   const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  const isClusterService =
+    allowClusterHttp && CLUSTER_SERVICE_HOST_PATTERN.test(url.hostname);
 
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
-    throw new BookingViewConfigError(`AVORA_BOOKING_VIEW_CLIENTS entry ${index}: ${key} must use https`);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && (isLoopback || isClusterService))) {
+    throw new BookingViewConfigError(
+      `AVORA_BOOKING_VIEW_CLIENTS entry ${index}: ${key} must use https` +
+        (allowClusterHttp
+          ? ' (http only on loopback or a cluster Service name)'
+          : ''),
+    );
+  }
+
+  if (url.username !== '' || url.password !== '') {
+    throw new BookingViewConfigError(
+      `AVORA_BOOKING_VIEW_CLIENTS entry ${index}: ${key} may not carry credentials`,
+    );
   }
 
   return value.replace(/\/+$/, '');
+};
+
+// AVORA_BOOKING_VIEW_ALLOW_CLUSTER_HTTP=true lets view_url and lead_view_url
+// (never token_url, where the client secret goes) use plain http to a
+// Kubernetes Service name (<service>.<namespace>.svc[.cluster.local]), for a
+// booking service reached inside the cluster only, as
+// AVORA_OIDC_ALLOW_HTTP_JWKS does for the key set. Absent or "false": https
+// only. Any other value stops boot.
+const parseAllowClusterHttp = (env: Record<string, string | undefined>): boolean => {
+  const raw = env.AVORA_BOOKING_VIEW_ALLOW_CLUSTER_HTTP?.trim();
+
+  if (raw === undefined || raw.length === 0 || raw === 'false') {
+    return false;
+  }
+
+  if (raw === 'true') {
+    return true;
+  }
+
+  throw new BookingViewConfigError('AVORA_BOOKING_VIEW_ALLOW_CLUSTER_HTTP must be "true" or "false"');
 };
 
 // One entry per tenant whose booking service this server reads:
@@ -183,6 +226,7 @@ export const parseBookingViewClients = (
 ): Map<string, BookingViewTenantConfig> => {
   const raw = env.AVORA_BOOKING_VIEW_CLIENTS?.trim();
   const configs = new Map<string, BookingViewTenantConfig>();
+  const allowClusterHttp = parseAllowClusterHttp(env);
 
   if (raw === undefined || raw.length === 0) {
     return configs;
@@ -238,13 +282,13 @@ export const parseBookingViewClients = (
 
     configs.set(tenantId, {
       tenantId,
-      viewUrl: requireHttpsUrl(index, entry, 'view_url'),
+      viewUrl: requireHttpsUrl(index, entry, 'view_url', allowClusterHttp),
       tokenUrl: requireHttpsUrl(index, entry, 'token_url'),
       clientId: requireString(index, entry, 'client_id'),
       clientSecretFile,
       adminHosts: adminHosts.map((host) => host.toLowerCase()),
       ...(entry.lead_view_url !== undefined
-        ? { leadViewUrl: requireHttpsUrl(index, entry, 'lead_view_url') }
+        ? { leadViewUrl: requireHttpsUrl(index, entry, 'lead_view_url', allowClusterHttp) }
         : {}),
     });
   });
