@@ -345,7 +345,14 @@ export class WorkspaceService {
     return updatedWorkspace;
   }
 
-  async activateWorkspace(user: AuthContextUser, workspace: WorkspaceEntity) {
+  // Avora: provisioning passes prefillSampleRecords false so that a tenant's
+  // workspace starts without upstream's example companies, people and
+  // opportunities. Upstream's own sign-up keeps its default.
+  async activateWorkspace(
+    user: AuthContextUser,
+    workspace: WorkspaceEntity,
+    { prefillSampleRecords = true }: { prefillSampleRecords?: boolean } = {},
+  ) {
     // Acquire the activation lock by atomically moving the workspace to
     // ONGOING_CREATION. First try the normal case (PENDING_CREATION). If nothing
     // matches, the workspace may be stuck in ONGOING_CREATION from a prior
@@ -416,6 +423,7 @@ export class WorkspaceService {
       await this.prefillCreatedWorkspaceRecords({
         workspaceId: workspace.id,
         schemaName: getWorkspaceSchemaName(workspace.id),
+        prefillSampleRecords,
       });
 
       await this.activateAndInitializeUpgradeState({
@@ -989,9 +997,11 @@ export class WorkspaceService {
   private async prefillCreatedWorkspaceRecords({
     workspaceId,
     schemaName,
+    prefillSampleRecords,
   }: {
     workspaceId: string;
     schemaName: string;
+    prefillSampleRecords: boolean;
   }): Promise<void> {
     const { flatPageLayoutMaps } =
       await this.flatEntityMapsCacheService.getOrRecomputeManyOrAllFlatEntityMaps(
@@ -1008,13 +1018,15 @@ export class WorkspaceService {
     try {
       await queryRunner.startTransaction();
 
-      await prefillCompanies(queryRunner.manager, schemaName);
-
-      await prefillPeople(queryRunner.manager, schemaName);
-
       // Workflows are disabled in this distribution: no sample workflows.
 
-      await prefillOpportunities(queryRunner.manager, schemaName);
+      if (prefillSampleRecords) {
+        await prefillCompanies(queryRunner.manager, schemaName);
+
+        await prefillPeople(queryRunner.manager, schemaName);
+
+        await prefillOpportunities(queryRunner.manager, schemaName);
+      }
 
       await prefillDashboards(
         queryRunner.manager,
