@@ -206,6 +206,59 @@ describe('parseBookingViewClients', () => {
     }
   });
 
+  it('takes http to a cluster Service name only when AVORA_BOOKING_VIEW_ALLOW_CLUSTER_HTTP=true', () => {
+    const clusterView = 'http://booking.booking.svc.cluster.local:8000/api/internal/v1/crm/bookings';
+    const clusterLeads = 'http://booking.booking.svc:8000/api/internal/v1/crm/leads';
+    const parse = (extra: Record<string, unknown>, allow?: string) =>
+      parseBookingViewClients(
+        {
+          AVORA_BOOKING_VIEW_CLIENTS: JSON.stringify([{ ...entry, ...extra }]),
+          ...(allow !== undefined ? { AVORA_BOOKING_VIEW_ALLOW_CLUSTER_HTTP: allow } : {}),
+        },
+        () => 'secret',
+      );
+
+    const configs = parse({ view_url: clusterView, lead_view_url: clusterLeads }, 'true');
+
+    expect(configs.get(TENANT)?.viewUrl).toBe(clusterView);
+    expect(configs.get(TENANT)?.leadViewUrl).toBe(clusterLeads);
+
+    // Off (absent or "false"): https only, as before.
+    expect(() => parse({ view_url: clusterView })).toThrow('view_url must use https');
+    expect(() => parse({ view_url: clusterView }, 'false')).toThrow('view_url must use https');
+    expect(() => parse({ lead_view_url: clusterLeads }, 'false')).toThrow('lead_view_url');
+
+    // On: still never a public name, and never the token endpoint.
+    for (const extra of [
+      { view_url: 'http://booking.example.test/api' },
+      { view_url: 'http://booking.svc.example.test/api' },
+      { view_url: 'http://a.b.c.svc.cluster.local/api' },
+      { lead_view_url: 'http://booking.example.test/leads' },
+      { token_url: 'http://keycloak.keycloak.svc.cluster.local:8080/token' },
+    ]) {
+      expect(() => parse(extra, 'true')).toThrow('must use https');
+    }
+
+    // No credentials in any URL.
+    expect(() =>
+      parse({ view_url: 'http://u:p@booking.booking.svc.cluster.local:8000/api' }, 'true'),
+    ).toThrow('may not carry credentials');
+  });
+
+  it('refuses a malformed AVORA_BOOKING_VIEW_ALLOW_CLUSTER_HTTP', () => {
+    for (const value of ['yes', '1', 'TRUE']) {
+      expect(() =>
+        parseBookingViewClients(
+          {
+            AVORA_BOOKING_VIEW_CLIENTS: JSON.stringify([entry]),
+            AVORA_BOOKING_VIEW_ALLOW_CLUSTER_HTTP: value,
+          },
+          () => 'secret',
+        ),
+      ).toThrow('AVORA_BOOKING_VIEW_ALLOW_CLUSTER_HTTP');
+    }
+  });
+
   it('refuses admin_hosts that are not an array of host names', () => {
     for (const adminHosts of [
       'admin.example.test',

@@ -55,7 +55,13 @@ Directories:
     start; it is read again on every token renewal, and its value is never
     logged. A tenant without an entry is answered 422
     `no_view_credentials_for_tenant`, and a 403 from the view 422
-    `view_forbidden`: neither is retried.
+    `view_forbidden`: neither is retried. Every URL is https (http only on
+    loopback) and carries no credentials. With
+    `AVORA_BOOKING_VIEW_ALLOW_CLUSTER_HTTP=true`, `view_url` and
+    `lead_view_url` may also be plain http to a Kubernetes Service name
+    (`<service>.<namespace>.svc[.cluster.local]`), for a booking service
+    reached inside the cluster only; `token_url`, where the client secret
+    goes, stays https. Any value other than `true` or `false` stops boot.
   - **Writes,** in the tenant's workspace:
     - the person, matched by email and never overwritten;
     - the opportunity, whose id is a UUIDv5 of the booking reference, so a
