@@ -27,12 +27,22 @@ its contact and timeline notes for each booking
 (`packages/twenty-server/src/engine/avora/booking-events/`).
 
 - **Stage marker.** Each note the receiver writes for a status-changing event
-  ends with a `Booking stage: <STAGE>` line. Before moving an opportunity's
-  stage, the receiver reads the newest 50 notes on that opportunity and takes
-  the first such line as the stage it derived last time; it moves the stage
-  only when the booking's stage differs from it. Any note line of that form
-  counts, including one a person wrote: a person can add one to keep their
-  stage until the booking's status really changes.
+  ends with a `Booking stage set: <STAGE>` line, or, when the workspace has no
+  such option, `Booking stage not available: <STAGE>, kept <STAGE>`. Before
+  moving an opportunity's stage, the receiver reads the newest 50 notes on
+  that opportunity and takes the first such line as the stage it derived last
+  time; it moves the stage only when the booking's stage differs from it, or
+  when that stage was not available then and the opportunity is still where it
+  was kept. `Booking stage: <STAGE>` (the older form) counts as set. A person
+  can write any of these to keep their stage until the booking's status really
+  changes.
+- **Stages.** Bookings and leads use four stages the standard pipeline lacks:
+  `QUOTE_SENT`, `MANUAL_REVIEW`, `FOLLOW_UP` and `LOST`. Provisioning a
+  tenant that has an entry in `AVORA_BOOKING_VIEW_CLIENTS` adds the missing
+  ones after the existing options and changes no existing option. It then sets
+  the stage of opportunities that were written while it was not available and
+  that nobody has moved since. Both run on every provisioning call and change
+  nothing when there is nothing to do; an option a person removed comes back.
 - **Leads.** With `AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX` set and a tenant's
   `lead_view_url` configured, a lead event (a customer who opened or saved an
   agreement before booking) becomes an opportunity in the quote stage, with

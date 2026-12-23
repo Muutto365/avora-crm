@@ -25,6 +25,12 @@ import {
   stripInvisible,
 } from 'src/engine/avora/booking-events/booking-event.util';
 import {
+  parseStageMarker,
+  type StageMarker,
+  stageNotAvailableLine,
+  stageSetLine,
+} from 'src/engine/avora/booking-events/booking-stage-marker.util';
+import {
   type BookingView,
   type LeadView,
 } from 'src/engine/avora/booking-events/booking-view.client';
@@ -44,7 +50,7 @@ export type BookingWriteResult = {
   stageApplied: boolean;
 };
 
-const CREATED_BY = {
+export const CREATED_BY = {
   source: FieldActorSource.API,
   workspaceMemberId: null,
   name: 'Booking',
@@ -52,10 +58,6 @@ const CREATED_BY = {
 };
 
 const MAXIMUM_NOTE_VALUE_LENGTH = 500;
-// The stage booking derived, recorded in each note, so a later event that
-// derives the same stage leaves a person's manual change alone.
-const STAGE_MARKER = 'Booking stage';
-const STAGE_MARKER_PATTERN = new RegExp(`^${STAGE_MARKER}: ([A-Z_]+)$`, 'm');
 
 // A select field refuses a value it has no option for; PostgreSQL reports it
 // as an invalid enum input. Only that error falls back to a write without
@@ -150,7 +152,7 @@ export const curatedFieldsToWrite = (
 export const noteBody = (
   event: BookingEvent,
   view: BookingView,
-  derivedStage?: string,
+  stageLine?: string,
 ): string => {
   const lines: string[] = [`Booking: ${noteValue(event.booking.reference)}`];
   const add = (label: string, value: string | null | undefined) => {
@@ -189,8 +191,8 @@ export const noteBody = (
   add('Recorded by', event.actor);
   add('At', event.occurredAt);
 
-  if (isDefined(derivedStage)) {
-    lines.push(`${STAGE_MARKER}: ${derivedStage}`);
+  if (isDefined(stageLine)) {
+    lines.push(stageLine);
   }
 
   return lines.join('\n');
@@ -242,7 +244,7 @@ export const businessTaskBody = (event: LeadEvent, view: LeadView): string => {
 export const leadNoteBody = (
   event: LeadEvent,
   view: LeadView,
-  derivedStage?: string,
+  stageLine?: string,
 ): string => {
   const lines: string[] = [`Lead: ${noteValue(event.lead.reference)}`];
   const add = (label: string, value: string | null | undefined) => {
@@ -273,8 +275,8 @@ export const leadNoteBody = (
   add('Recorded by', event.actor);
   add('At', event.occurredAt);
 
-  if (isDefined(derivedStage)) {
-    lines.push(`${STAGE_MARKER}: ${derivedStage}`);
+  if (isDefined(stageLine)) {
+    lines.push(stageLine);
   }
 
   return lines.join('\n');
@@ -307,7 +309,7 @@ type OpportunityWrite = {
   stage: string | undefined;
   noteId: string;
   noteTitle: string;
-  noteBody: (derivedStage: string | undefined) => string;
+  noteBody: (stageLine: string | undefined) => string;
 };
 
 @Injectable()
@@ -402,7 +404,7 @@ export class BookingCrmWriterService {
       stage,
       noteId,
       noteTitle: NOTE_TITLE_FOR_EVENT[event.name],
-      noteBody: (derivedStage) => noteBody(event, view, derivedStage),
+      noteBody: (stageLine) => noteBody(event, view, stageLine),
     });
   }
 
@@ -439,7 +441,7 @@ export class BookingCrmWriterService {
       stage: leadStage(view, isBusinessRequest),
       noteId: stableId(`${event.lead.reference}#${event.id}`),
       noteTitle: NOTE_TITLE_FOR_LEAD_EVENT[event.name],
-      noteBody: (derivedStage) => leadNoteBody(event, view, derivedStage),
+      noteBody: (stageLine) => leadNoteBody(event, view, stageLine),
     });
 
     if (isBusinessRequest) {
@@ -516,6 +518,7 @@ export class BookingCrmWriterService {
     const curated = curatedFieldsToWrite(existing ?? null, view, personId);
     let created = false;
     let stageApplied: boolean;
+    let stageLine = isDefined(stage) ? stageSetLine(stage) : undefined;
 
     if (!isDefined(existing)) {
       const position =
@@ -532,14 +535,30 @@ export class BookingCrmWriterService {
         opportunityRepository.insert({ ...record, ...stageField }),
       );
       created = true;
+
+      if (isDefined(stage) && !stageApplied) {
+        // The stage the database gave it instead.
+        const written = await this.findOpportunity(opportunityId);
+
+        stageLine = stageNotAvailableLine(stage, written?.stage);
+      }
     } else {
       // The same stage as booking derived last time: a person may have moved
       // the opportunity since, and only a real status change moves it again.
-      const previousStage = isDefined(stage)
+      // Unless last time the workspace could not take it and nobody has moved
+      // the opportunity from where it stayed: then it is still owed.
+      const previous = isDefined(stage)
         ? await this.previousBookingStage(opportunityId)
         : undefined;
+      const isAlreadyHandled =
+        isDefined(previous) &&
+        previous.stage === stage &&
+        !(
+          previous.kind === 'not_available' &&
+          previous.keptStage === existing.stage
+        );
       const stageToWrite =
-        isDefined(stage) && stage !== previousStage && existing.stage !== stage
+        isDefined(stage) && !isAlreadyHandled && existing.stage !== stage
           ? stage
           : undefined;
 
@@ -555,17 +574,21 @@ export class BookingCrmWriterService {
         });
 
         stageApplied = stageApplied || applied;
+
+        if (isDefined(stageToWrite) && !applied) {
+          stageLine = stageNotAvailableLine(stageToWrite, existing.stage);
+        }
       }
     }
 
-    await this.addNote(write, stage);
+    await this.addNote(write, stageLine);
 
     return { opportunityId, personId, created, stageApplied };
   }
 
   private async previousBookingStage(
     opportunityId: string,
-  ): Promise<string | undefined> {
+  ): Promise<StageMarker | undefined> {
     const noteTargetRepository = this.workspaceOrmManager.getRepository(
       NoteTargetWorkspaceEntity,
       { shouldBypassPermissionChecks: true },
@@ -578,14 +601,13 @@ export class BookingCrmWriterService {
     });
 
     for (const target of targets) {
-      const markdown = (
-        target as { note?: { bodyV2?: { markdown?: unknown } | null } | null }
-      ).note?.bodyV2?.markdown;
-      const match =
-        typeof markdown === 'string' ? STAGE_MARKER_PATTERN.exec(markdown) : null;
+      const marker = parseStageMarker(
+        (target as { note?: { bodyV2?: { markdown?: unknown } | null } | null })
+          .note?.bodyV2?.markdown,
+      );
 
-      if (match !== null) {
-        return match[1];
+      if (isDefined(marker)) {
+        return marker;
       }
     }
 
@@ -677,7 +699,7 @@ export class BookingCrmWriterService {
 
   private async addNote(
     write: OpportunityWrite,
-    derivedStage: string | undefined,
+    stageLine: string | undefined,
   ): Promise<void> {
     const noteRepository = this.workspaceOrmManager.getRepository(
       NoteWorkspaceEntity,
@@ -693,7 +715,7 @@ export class BookingCrmWriterService {
       {
         id: noteId,
         title: write.noteTitle,
-        bodyV2: { blocknote: null, markdown: write.noteBody(derivedStage) },
+        bodyV2: { blocknote: null, markdown: write.noteBody(stageLine) },
         position: 0,
         createdBy: CREATED_BY,
       },

@@ -1,5 +1,9 @@
 import {
   BOOKING_EVENT_NAMES,
+  BOOKING_PIPELINE_STAGES,
+  BUSINESS_REQUEST_CLOSED_STAGE,
+  BUSINESS_REQUEST_OPEN_STAGE,
+  LEAD_OPEN_STAGE,
   NOTE_TITLE_FOR_EVENT,
   NOTE_TITLE_FOR_LEAD_EVENT,
   opportunityIdForBooking,
@@ -126,6 +130,33 @@ describe('the opportunity of a booking', () => {
     expect(stageForStatus('something_new')).toBeUndefined();
     expect(stageForStatus('toString')).toBeUndefined();
     expect(stageForStatus(null)).toBeUndefined();
+  });
+
+  it('derives only stages a provisioned workspace has', () => {
+    const provisioned = [
+      'CUSTOMER',
+      ...BOOKING_PIPELINE_STAGES.map(({ value }) => value),
+    ];
+    const statuses = [
+      'reserved',
+      'pending_review',
+      'pending',
+      'confirmed',
+      'in_progress',
+      'completed',
+      'cancelled',
+      'no_show',
+      'dropped',
+    ];
+
+    for (const stage of [
+      ...statuses.map(stageForStatus),
+      LEAD_OPEN_STAGE,
+      BUSINESS_REQUEST_OPEN_STAGE,
+      BUSINESS_REQUEST_CLOSED_STAGE,
+    ]) {
+      expect(provisioned).toContain(stage);
+    }
   });
 
   it('is named by module, date and customer', () => {

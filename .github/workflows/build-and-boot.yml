@@ -128,6 +128,16 @@ jobs:
           umask 077
           openssl rand -hex 32 > "$AVORA_PROVISIONING_TOKEN_FILE"
 
+      # The staff tenant of the test bindings has a booking service, so it
+      # gets the booking stages. Nothing answers at these URLs and no check
+      # calls them. Set for the server only, after the migrations: it stops
+      # at boot when the secret file is missing.
+      - name: Booking view client
+        run: |
+          umask 077
+          openssl rand -hex 32 > "$RUNNER_TEMP/booking-view-secret"
+          echo "AVORA_BOOKING_VIEW_CLIENTS=[{\"tenant_id\":\"a1b2c3d4-0000-4000-8000-00000000000f\",\"view_url\":\"http://127.0.0.1:8098/bookings\",\"token_url\":\"http://127.0.0.1:8098/token\",\"client_id\":\"ci\",\"client_secret_file\":\"$RUNNER_TEMP/booking-view-secret\"}]" >> "$GITHUB_ENV"
+
       - name: Start the server
         working-directory: packages/twenty-server
         env:

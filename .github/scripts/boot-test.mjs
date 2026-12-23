@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 
-import { assertServerBinding, orgToken, startKeyServer, TENANT_A, TENANT_B, TENANT_STAFF } from './test-issuer.mjs';
+import { assertServerBinding, orgToken, staffToken, startKeyServer, TENANT_A, TENANT_B, TENANT_STAFF } from './test-issuer.mjs';
 
 const BASE_URL = process.env.BASE_URL ?? 'http://localhost:3000';
 const PROVISIONING_TOKEN = readFileSync(process.env.AVORA_PROVISIONING_TOKEN_FILE, 'utf8').trim();
@@ -140,6 +140,7 @@ const main = async () => {
   try {
     await signedInChecks({ workspaceId, workspaceIdB, workspaceIdStaff });
     await suspensionChecks({ tenantId: racedTenant, workspaceId: settled.json?.workspace_id });
+    await bookingPipelineChecks();
   } finally {
     keyServer.close();
   }
@@ -430,6 +431,89 @@ const suspensionChecks = async ({ tenantId, workspaceId }) => {
     personAfter.json?.data?.currentUser?.currentWorkspace?.id === workspaceId,
     personAfter.json,
   );
+};
+
+// The booking stages: only for the tenant AVORA_BOOKING_VIEW_CLIENTS lists
+// (the staff tenant), and the repair of opportunities written before their
+// workspace had them.
+const bookingPipelineChecks = async () => {
+  const bookingStages = ['QUOTE_SENT', 'MANUAL_REVIEW', 'FOLLOW_UP', 'LOST'];
+  const stageOptions = async (token) => {
+    const result = await gql(
+      '/metadata',
+      '{ objects(paging: { first: 200 }) { edges { node { nameSingular fieldsList { name options } } } } }',
+      {},
+      { token },
+    );
+    const opportunity = result.json?.data?.objects?.edges?.find(({ node }) => node.nameSingular === 'opportunity');
+    return opportunity?.node.fieldsList.find((field) => field.name === 'stage')?.options?.map(({ value }) => value);
+  };
+  const standardStages = ['NEW', 'SCREENING', 'MEETING', 'PROPOSAL', 'CUSTOMER'];
+  const admin = staffToken({ sub: randomUUID(), roles: ['crm-admin'] });
+  const withBooking = await stageOptions(admin);
+  check(
+    'a tenant with a booking service has the booking stages after the standard ones',
+    JSON.stringify(withBooking) === JSON.stringify([...standardStages, ...bookingStages]),
+    withBooking,
+  );
+  const withoutBooking = await stageOptions(orgToken({ sub: randomUUID(), roles: ['crm-admin'] }));
+  check(
+    'a tenant without a booking service has the standard stages only',
+    JSON.stringify(withoutBooking) === JSON.stringify(standardStages),
+    withoutBooking,
+  );
+
+  // Records with the integration's own author: an API key's name is the
+  // author name of what it writes.
+  const roles = await gql('/metadata', '{ getRoles { id label } }', {}, { token: admin });
+  const adminRoleId = roles.json?.data?.getRoles?.find((role) => role.label === 'Admin')?.id;
+  const apiKey = await gql(
+    '/metadata',
+    `mutation ($input: CreateApiKeyInput!) { createApiKey(input: $input) { id } }`,
+    { input: { name: 'Booking', expiresAt: '2099-01-01T00:00:00Z', roleId: adminRoleId } },
+    { token: admin },
+  );
+  const keyToken = await gql(
+    '/metadata',
+    `mutation ($apiKeyId: UUID!, $expiresAt: String!) {
+      generateApiKeyToken(apiKeyId: $apiKeyId, expiresAt: $expiresAt) { token }
+    }`,
+    { apiKeyId: apiKey.json?.data?.createApiKey?.id, expiresAt: '2099-01-01T00:00:00Z' },
+    { token: admin },
+  );
+  const token = keyToken.json?.data?.generateApiKeyToken?.token;
+  const opportunityWithMarker = async (label, stage) => {
+    const opportunity = await request('/rest/opportunities', { body: { name: label, ...(stage ? { stage } : {}) }, token });
+    const id = opportunity.json?.data?.createOpportunity?.id;
+    const note = await request('/rest/notes', {
+      body: { title: label, bodyV2: { blocknote: null, markdown: 'Booking stage: LOST' } },
+      token,
+    });
+    const target = await request('/rest/noteTargets', {
+      body: { noteId: note.json?.data?.createNote?.id, targetOpportunityId: id },
+      token,
+    });
+    check(`seed an opportunity with a stage marker: ${label}`, Boolean(id) && target.status === 201, { opportunity, note, target });
+    return id;
+  };
+  const stageOf = async (id) =>
+    (await request(`/rest/opportunities/${id}`, { method: 'GET', token })).json?.data?.opportunity?.stage;
+
+  const unstaged = await opportunityWithMarker('written without its stage');
+  const moved = await opportunityWithMarker('moved by a person', 'PROPOSAL');
+  check('an opportunity written without a stage is in the default one', (await stageOf(unstaged)) === 'NEW');
+
+  const repaired = await provision(TENANT_STAFF, { key: `op-${RUN_ID}:repair` });
+  check('provisioning the booking tenant again answers 200', repaired.status === 200, repaired);
+  const repairedStage = await stageOf(unstaged);
+  check('it repairs an opportunity written without its stage', repairedStage === 'LOST', repairedStage);
+  const movedStage = await stageOf(moved);
+  check('it leaves a stage a person set', movedStage === 'PROPOSAL', movedStage);
+
+  await request(`/rest/opportunities/${unstaged}`, { method: 'PATCH', body: { stage: 'NEW' }, token });
+  await provision(TENANT_STAFF, { key: `op-${RUN_ID}:repair-again` });
+  const resetStage = await stageOf(unstaged);
+  check('a repaired opportunity a person moves back stays there', resetStage === 'NEW', resetStage);
 };
 
 const closedSurfaceChecks = async () => {
