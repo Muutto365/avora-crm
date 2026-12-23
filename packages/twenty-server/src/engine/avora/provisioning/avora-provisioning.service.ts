@@ -13,6 +13,7 @@ import { WorkspaceActivationStatus } from 'twenty-shared/workspace';
 import { type DataSource, type QueryRunner, Repository } from 'typeorm';
 import { v4 } from 'uuid';
 
+import { BookingPipelineService } from 'src/engine/avora/booking-events/booking-pipeline.service';
 import { parseOidcBearerConfig } from 'src/engine/avora/identity/oidc-bearer.config';
 import { CoreEntityCacheService } from 'src/engine/core-entity-cache/services/core-entity-cache.service';
 import { ApplicationService } from 'src/engine/core-modules/application/application.service';
@@ -106,6 +107,7 @@ export class AvoraProvisioningService {
     private readonly workspaceService: WorkspaceService,
     private readonly workspaceCacheService: WorkspaceCacheService,
     private readonly coreEntityCacheService: CoreEntityCacheService,
+    private readonly bookingPipelineService: BookingPipelineService,
   ) {}
 
   // Idempotent: the tenant id is the key. A repeated call finds the same
@@ -268,6 +270,15 @@ export class AvoraProvisioningService {
     const final = await this.workspaceRepository.findOneOrFail({
       where: { id: workspace.id },
     });
+
+    // On every call, so a tenant that got its booking service after its
+    // workspace is brought up to date by provisioning it again.
+    if (final.activationStatus === WorkspaceActivationStatus.ACTIVE) {
+      await this.bookingPipelineService.ensureForTenant({
+        tenantId,
+        workspaceId: final.id,
+      });
+    }
 
     return {
       tenantId,

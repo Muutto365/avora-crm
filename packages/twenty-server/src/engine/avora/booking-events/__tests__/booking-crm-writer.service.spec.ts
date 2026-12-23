@@ -332,6 +332,82 @@ describe('BookingCrmWriterService', () => {
     expect(opportunities.insert.mock.calls[1][0].stage).toBeUndefined();
   });
 
+  describe('when the workspace had no such option and has it now', () => {
+    // The database: no LOST option yet, and NEW for a row without a stage.
+    const setUpWithoutLost = () => {
+      const context = setUp();
+      const opportunities = context.repository(OpportunityWorkspaceEntity);
+      const workspace = { hasLost: false };
+      const insert = opportunities.insert.getMockImplementation() as (
+        record: Record<string, unknown>,
+      ) => Promise<unknown>;
+      const update = opportunities.update.getMockImplementation() as (
+        id: string,
+        partial: Record<string, unknown>,
+      ) => Promise<unknown>;
+
+      opportunities.insert.mockImplementation(async (record: Record<string, unknown>) => {
+        if (record.stage === 'LOST' && !workspace.hasLost) {
+          throw enumError();
+        }
+
+        return insert({ stage: 'NEW', ...record });
+      });
+      opportunities.update.mockImplementation(
+        async (id: string, partial: Record<string, unknown>) => {
+          if (partial.stage === 'LOST' && !workspace.hasLost) {
+            throw enumError();
+          }
+
+          return update(id, partial);
+        },
+      );
+
+      return { ...context, workspace };
+    };
+    const again = '0193a5b2-0000-7000-8000-000000000011';
+
+    it('the next event sets the stage the first could not', async () => {
+      const { writer, stored, workspace } = setUpWithoutLost();
+
+      await writer.write(WORKSPACE_ID, bookingEvent('no_show'), makeView({ status: 'no_show' }));
+      expect(stored.record?.stage).toBe('NEW');
+
+      workspace.hasLost = true;
+      await writer.write(WORKSPACE_ID, bookingEvent('no_show', again), makeView({ status: 'no_show' }));
+      expect(stored.record?.stage).toBe('LOST');
+    });
+
+    it('the same after a refused update', async () => {
+      const { writer, stored, workspace } = setUpWithoutLost();
+
+      await writer.write(WORKSPACE_ID, bookingEvent('created'), makeView({ status: 'confirmed' }));
+      await writer.write(WORKSPACE_ID, bookingEvent('no_show', again), makeView({ status: 'no_show' }));
+      expect(stored.record?.stage).toBe('CUSTOMER');
+
+      workspace.hasLost = true;
+      await writer.write(
+        WORKSPACE_ID,
+        bookingEvent('no_show', '0193a5b2-0000-7000-8000-000000000012'),
+        makeView({ status: 'no_show' }),
+      );
+      expect(stored.record?.stage).toBe('LOST');
+    });
+
+    it("keeps the stage a person has set since, then and on later events", async () => {
+      const { writer, stored, workspace } = setUpWithoutLost();
+
+      await writer.write(WORKSPACE_ID, bookingEvent('no_show'), makeView({ status: 'no_show' }));
+      stored.record = { ...(stored.record ?? {}), stage: 'PROPOSAL' };
+      workspace.hasLost = true;
+
+      for (const id of [again, '0193a5b2-0000-7000-8000-000000000012']) {
+        await writer.write(WORKSPACE_ID, bookingEvent('no_show', id), makeView({ status: 'no_show' }));
+        expect(stored.record?.stage).toBe('PROPOSAL');
+      }
+    });
+  });
+
   it('lets any other error propagate, so the producer retries', async () => {
     const { writer, repository } = setUp();
 

@@ -73,7 +73,9 @@ Directories:
       (not a reschedule or a completion), and only when it differs from the
       stage booking derived last time (recorded in each note), so a
       person's manual stage is overwritten only by a real status change;
-      when the workspace has that option;
+      when the workspace has that option. If it does not, the note says so
+      and the stage is set by the next such event, or by provisioning
+      (below), once the option exists and nobody has moved the opportunity;
     - one note per event, every value on one line with markdown escaped.
       Invisible characters (controls, bidirectional and zero-width) are
       stripped there and from the customer's name; bare URLs are not
@@ -92,6 +94,13 @@ Directories:
   file named in `AVORA_PROVISIONING_TOKEN_FILE` (a secret mounted as a
   file), compared in constant time. Without that file the endpoint refuses
   everything.
+
+  For an active workspace whose tenant has an entry in
+  `AVORA_BOOKING_VIEW_CLIENTS`, every `PUT` also adds the booking stages the
+  workspace lacks and repairs opportunities written without theirs
+  (`booking-events/booking-pipeline.service.ts`), and logs the counts. Other
+  tenants keep the standard pipeline. Add the entry first, then provision (or
+  provision again).
 
   `POST /internal/avora/v1/tenants/{tenant_id}/suspend` and `/resume` sit
   behind the same token, tenant id and `Idempotency-Key` checks, take an

@@ -82,6 +82,7 @@ const setUp = (initial: Partial<StoredWorkspace> | null) => {
   };
 
   const coreEntityCacheService = { invalidate: jest.fn() };
+  const bookingPipelineService = { ensureForTenant: jest.fn() };
 
   const service = new AvoraProvisioningService(
     workspaceRepository as never,
@@ -93,6 +94,7 @@ const setUp = (initial: Partial<StoredWorkspace> | null) => {
     workspaceService as never,
     {} as never,
     coreEntityCacheService as never,
+    bookingPipelineService as never,
   );
 
   return {
@@ -100,6 +102,7 @@ const setUp = (initial: Partial<StoredWorkspace> | null) => {
     workspaceService,
     workspaceRepository,
     coreEntityCacheService,
+    bookingPipelineService,
     lockHeld,
     current: () => stored,
   };
@@ -264,6 +267,29 @@ describe('AvoraProvisioningService provisioning conflicts', () => {
       service.ensureTenant({ tenantId: TENANT_ID, displayName: 'Renamed' }),
     ).rejects.toEqual(new ConflictException('deleted'));
     expect(workspaceRepository.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('AvoraProvisioningService booking pipeline', () => {
+  it('is ensured on every call for an active workspace', async () => {
+    const { service, bookingPipelineService } = setUp({});
+
+    await service.ensureTenant({ tenantId: TENANT_ID, displayName: 'Tenant' });
+
+    expect(bookingPipelineService.ensureForTenant).toHaveBeenCalledWith({
+      tenantId: TENANT_ID,
+      workspaceId: WORKSPACE_ID,
+    });
+  });
+
+  it('is left alone while the workspace is suspended', async () => {
+    const { service, bookingPipelineService } = setUp({
+      activationStatus: WorkspaceActivationStatus.SUSPENDED,
+    });
+
+    await service.ensureTenant({ tenantId: TENANT_ID, displayName: 'Tenant' });
+
+    expect(bookingPipelineService.ensureForTenant).not.toHaveBeenCalled();
   });
 });
 

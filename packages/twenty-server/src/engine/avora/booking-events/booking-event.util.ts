@@ -397,6 +397,15 @@ const STAGE_FOR_STATUS: Record<string, string> = {
   dropped: 'LOST',
 };
 
+// The stages above that the standard pipeline does not have. A workspace
+// whose tenant has a booking service gets them when it is provisioned.
+export const BOOKING_PIPELINE_STAGES = [
+  { value: 'QUOTE_SENT', label: 'Quote sent', color: 'blue' },
+  { value: 'MANUAL_REVIEW', label: 'Manual review', color: 'orange' },
+  { value: 'FOLLOW_UP', label: 'Follow up', color: 'pink' },
+  { value: 'LOST', label: 'Lost', color: 'gray' },
+] as const;
+
 // Events that change the booking's status. Only these re-apply the stage:
 // a reschedule or a completion leaves a person's stage alone.
 export const STATUS_CHANGING_EVENTS: ReadonlySet<BookingEventName> = new Set([
