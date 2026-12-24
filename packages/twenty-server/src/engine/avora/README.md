@@ -95,6 +95,13 @@ Directories:
   file), compared in constant time. Without that file the endpoint refuses
   everything.
 
+  Every `PUT` for an active workspace also adds the company and person fields
+  the sales service writes, where the workspace lacks them
+  (`provisioning/sales-fields.service.ts`: sales status, source, last
+  contacted and the rest). A field that is there is left as people have it,
+  apart from select values it lacks; one of another type is reported in the
+  log and never changed.
+
   For an active workspace whose tenant has an entry in
   `AVORA_BOOKING_VIEW_CLIENTS`, every `PUT` also adds the booking stages the
   workspace lacks and repairs opportunities written without theirs

@@ -140,6 +140,7 @@ const main = async () => {
   try {
     await signedInChecks({ workspaceId, workspaceIdB, workspaceIdStaff });
     await suspensionChecks({ tenantId: racedTenant, workspaceId: settled.json?.workspace_id });
+    await salesFieldsChecks();
     await bookingPipelineChecks();
   } finally {
     keyServer.close();
@@ -430,6 +431,54 @@ const suspensionChecks = async ({ tenantId, workspaceId }) => {
     'after resume the person signs in again',
     personAfter.json?.data?.currentUser?.currentWorkspace?.id === workspaceId,
     personAfter.json,
+  );
+};
+
+// The fields the sales service writes: provisioning made them, so a logged
+// call's update is taken by both objects, and the unique one refuses a
+// second company without getting in the way of companies that have none.
+const salesFieldsChecks = async () => {
+  const token = orgToken({ sub: randomUUID(), roles: ['crm-admin'] });
+  const contactedAt = '2026-12-24T12:00:00.000Z';
+  const fields = {
+    prospectStage: 'CONTACTED',
+    source: 'IMPORT',
+    lastContactedAt: contactedAt,
+    sidosActorId: randomUUID(),
+    sidosRef: 'reference',
+    businessId: '1234567-8',
+    queryRef: 'query',
+    employees: 12,
+  };
+  const companies = [];
+  for (const label of ['first', 'second']) {
+    const created = await request('/rest/companies', { body: { name: `Sales ${label} ${RUN_ID}` }, token });
+    check(`a company without the sales fields is created (${label})`, created.status === 201, created);
+    companies.push(created.json?.data?.createCompany?.id);
+  }
+  const updated = await request(`/rest/companies/${companies[0]}`, { method: 'PATCH', body: fields, token });
+  check('a company takes every field the sales service writes', updated.status === 200, updated);
+  const company = (await request(`/rest/companies/${companies[0]}`, { method: 'GET', token })).json?.data?.company;
+  check(
+    'and answers them as they were written',
+    Object.entries(fields).every(([name, value]) => company?.[name] === value),
+    company,
+  );
+  const duplicate = await request(`/rest/companies/${companies[1]}`, {
+    method: 'PATCH',
+    body: { sidosActorId: fields.sidosActorId },
+    token,
+  });
+  check('a second company with the same organization ID is refused', duplicate.status >= 400 && duplicate.status < 500, duplicate);
+
+  const person = await request('/rest/people', { body: { name: { firstName: 'Sales', lastName: 'Person' } }, token });
+  const personId = person.json?.data?.createPerson?.id;
+  await request(`/rest/people/${personId}`, { method: 'PATCH', body: { lastContactedAt: contactedAt, city: 'Tampere' }, token });
+  const stored = (await request(`/rest/people/${personId}`, { method: 'GET', token })).json?.data?.person;
+  check(
+    'a person takes the last contact and the city',
+    stored?.lastContactedAt === contactedAt && stored?.city === 'Tampere',
+    stored,
   );
 };
 

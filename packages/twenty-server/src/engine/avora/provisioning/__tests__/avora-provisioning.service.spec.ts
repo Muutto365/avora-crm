@@ -83,6 +83,7 @@ const setUp = (initial: Partial<StoredWorkspace> | null) => {
 
   const coreEntityCacheService = { invalidate: jest.fn() };
   const bookingPipelineService = { ensureForTenant: jest.fn() };
+  const salesFieldsService = { ensureForWorkspace: jest.fn() };
 
   const service = new AvoraProvisioningService(
     workspaceRepository as never,
@@ -95,6 +96,7 @@ const setUp = (initial: Partial<StoredWorkspace> | null) => {
     {} as never,
     coreEntityCacheService as never,
     bookingPipelineService as never,
+    salesFieldsService as never,
   );
 
   return {
@@ -103,6 +105,7 @@ const setUp = (initial: Partial<StoredWorkspace> | null) => {
     workspaceRepository,
     coreEntityCacheService,
     bookingPipelineService,
+    salesFieldsService,
     lockHeld,
     current: () => stored,
   };
@@ -272,7 +275,7 @@ describe('AvoraProvisioningService provisioning conflicts', () => {
 
 describe('AvoraProvisioningService booking pipeline', () => {
   it('is ensured on every call for an active workspace', async () => {
-    const { service, bookingPipelineService } = setUp({});
+    const { service, bookingPipelineService, salesFieldsService } = setUp({});
 
     await service.ensureTenant({ tenantId: TENANT_ID, displayName: 'Tenant' });
 
@@ -280,16 +283,20 @@ describe('AvoraProvisioningService booking pipeline', () => {
       tenantId: TENANT_ID,
       workspaceId: WORKSPACE_ID,
     });
+    expect(salesFieldsService.ensureForWorkspace).toHaveBeenCalledWith(
+      WORKSPACE_ID,
+    );
   });
 
   it('is left alone while the workspace is suspended', async () => {
-    const { service, bookingPipelineService } = setUp({
+    const { service, bookingPipelineService, salesFieldsService } = setUp({
       activationStatus: WorkspaceActivationStatus.SUSPENDED,
     });
 
     await service.ensureTenant({ tenantId: TENANT_ID, displayName: 'Tenant' });
 
     expect(bookingPipelineService.ensureForTenant).not.toHaveBeenCalled();
+    expect(salesFieldsService.ensureForWorkspace).not.toHaveBeenCalled();
   });
 });
 
