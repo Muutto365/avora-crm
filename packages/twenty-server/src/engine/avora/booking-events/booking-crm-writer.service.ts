@@ -34,8 +34,11 @@ import {
   type BookingView,
   type LeadView,
 } from 'src/engine/avora/booking-events/booking-view.client';
+import { buildFieldMapsFromFlatObjectMetadata } from 'src/engine/metadata-modules/flat-field-metadata/utils/build-field-maps-from-flat-object-metadata.util';
+import { findFlatEntityByIdInFlatEntityMaps } from 'src/engine/metadata-modules/flat-entity/utils/find-flat-entity-by-id-in-flat-entity-maps.util';
 import { buildSystemAuthContext } from 'src/engine/twenty-orm/utils/build-system-auth-context.util';
 import { WorkspaceOrmManager } from 'src/engine/twenty-orm/workspace-orm.manager';
+import { CompanyWorkspaceEntity } from 'src/modules/company/standard-objects/company.workspace-entity';
 import { NoteTargetWorkspaceEntity } from 'src/modules/note/standard-objects/note-target.workspace-entity';
 import { NoteWorkspaceEntity } from 'src/modules/note/standard-objects/note.workspace-entity';
 import { OpportunityWorkspaceEntity } from 'src/modules/opportunity/standard-objects/opportunity.workspace-entity';
@@ -58,6 +61,9 @@ export const CREATED_BY = {
 };
 
 const MAXIMUM_NOTE_VALUE_LENGTH = 500;
+
+// The company's business ID: a custom field of the workspace.
+const COMPANY_BUSINESS_ID_FIELD = 'businessId';
 
 // A select field refuses a value it has no option for; PostgreSQL reports it
 // as an invalid enum input. Only that error falls back to a write without
@@ -128,6 +134,7 @@ export const curatedFieldsToWrite = (
   existing: Partial<OpportunityWorkspaceEntity> | null,
   view: DealView,
   personId: string | null,
+  companyId: string | null = null,
 ): Record<string, unknown> => {
   const fields: Record<string, unknown> = {};
   const amount = amountMicros(view);
@@ -142,6 +149,10 @@ export const curatedFieldsToWrite = (
 
   if (isDefined(personId) && (existing === null || !isDefined(existing.pointOfContactId))) {
     fields.pointOfContactId = personId;
+  }
+
+  if (isDefined(companyId) && (existing === null || !isDefined(existing.companyId))) {
+    fields.companyId = companyId;
   }
 
   return fields;
@@ -305,6 +316,9 @@ type OpportunityWrite = {
   // The opportunity's name when it is created; by default the module, the
   // date and the contact's name.
   name?: string;
+  // The business that asked, for a business request: its contact and its
+  // opportunity belong to a company record.
+  company?: LeadView['company'];
   // undefined: this event leaves the stage alone.
   stage: string | undefined;
   noteId: string;
@@ -436,7 +450,10 @@ export class BookingCrmWriterService {
       module: event.lead.module,
       view,
       ...(isBusinessRequest
-        ? { name: opportunityName(event.lead.module, view.move_date, view.company?.name ?? view.contact.name) }
+        ? {
+            name: opportunityName(event.lead.module, view.move_date, view.company?.name ?? view.contact.name),
+            company: view.company,
+          }
         : {}),
       stage: leadStage(view, isBusinessRequest),
       noteId: stableId(`${event.lead.reference}#${event.id}`),
@@ -514,8 +531,9 @@ export class BookingCrmWriterService {
       };
     }
 
-    const personId = await this.ensurePerson(view);
-    const curated = curatedFieldsToWrite(existing ?? null, view, personId);
+    const companyId = await this.ensureCompany(write.company ?? null);
+    const personId = await this.ensurePerson(view, companyId);
+    const curated = curatedFieldsToWrite(existing ?? null, view, personId, companyId);
     let created = false;
     let stageApplied: boolean;
     let stageLine = isDefined(stage) ? stageSetLine(stage) : undefined;
@@ -640,7 +658,101 @@ export class BookingCrmWriterService {
     }
   }
 
-  private async ensurePerson(view: DealView): Promise<string | null> {
+  // Whether this workspace's companies have a business ID: a custom field, so
+  // a workspace may not have it yet.
+  private companiesHaveBusinessId(): boolean {
+    const { flatObjectMetadataMaps, flatFieldMetadataMaps, objectIdByNameSingular } =
+      this.companies().internalContext;
+    const company = findFlatEntityByIdInFlatEntityMaps({
+      flatEntityId: objectIdByNameSingular.company,
+      flatEntityMaps: flatObjectMetadataMaps,
+    });
+
+    return (
+      isDefined(company) &&
+      isDefined(
+        buildFieldMapsFromFlatObjectMetadata(flatFieldMetadataMaps, company).fieldIdByName[
+          COMPANY_BUSINESS_ID_FIELD
+        ],
+      )
+    );
+  }
+
+  private companies() {
+    return this.workspaceOrmManager.getRepository(CompanyWorkspaceEntity, {
+      shouldBypassPermissionChecks: true,
+    });
+  }
+
+  // The company record of the business that asked: the one with its business
+  // ID, else one of the same name that has no other business ID, else a new
+  // one. An existing company is left as people keep it. One a person trashed
+  // is neither restored nor made again.
+  private async ensureCompany(company: LeadView['company']): Promise<string | null> {
+    const businessId = stripInvisible(company?.business_id ?? '').toUpperCase();
+    const name = stripInvisible(company?.name ?? '').slice(0, 200) || businessId;
+
+    if (name.length === 0) {
+      return null;
+    }
+
+    const companyRepository = this.companies();
+    const hasBusinessId = businessId.length > 0 && this.companiesHaveBusinessId();
+
+    if (hasBusinessId) {
+      const known = await companyRepository.find({
+        where: { [COMPANY_BUSINESS_ID_FIELD]: businessId },
+        order: { createdAt: 'ASC' },
+        withDeleted: true,
+      });
+
+      if (known.length > 0) {
+        return known.find((record) => !isDefined(record.deletedAt))?.id ?? null;
+      }
+    }
+
+    const namesakes = await companyRepository.find({
+      where: { name },
+      order: { createdAt: 'ASC' },
+    });
+    const namesake = namesakes.find((record) => {
+      const other = (record as { businessId?: string | null }).businessId;
+
+      return !isDefined(other) || other === '' || businessId === '' || other === businessId;
+    });
+
+    if (isDefined(namesake)) {
+      return namesake.id;
+    }
+
+    // Derived from who it is, so two requests at once make one company.
+    const id = stableId(`company:${businessId || name.toLowerCase()}`);
+    const existing = await companyRepository.findOne({ where: { id }, withDeleted: true });
+
+    if (isDefined(existing)) {
+      return isDefined(existing.deletedAt) ? null : existing.id;
+    }
+
+    const position = ((await companyRepository.maximum('position', undefined)) ?? 0) + 1;
+
+    await companyRepository.insert(
+      {
+        id,
+        name,
+        ...(hasBusinessId ? { [COMPANY_BUSINESS_ID_FIELD]: businessId } : {}),
+        position,
+        createdBy: CREATED_BY,
+      },
+      { onConflictDoNothing: true },
+    );
+
+    return id;
+  }
+
+  private async ensurePerson(
+    view: DealView,
+    companyId: string | null,
+  ): Promise<string | null> {
     const email = view.contact.email?.trim().toLowerCase();
 
     if (!isDefined(email) || email.length === 0) {
@@ -667,8 +779,12 @@ export class BookingCrmWriterService {
     }
 
     // An existing person is left as people keep it: the CRM is where
-    // contact details are curated.
+    // contact details are curated. Only a missing company is filled in.
     if (isDefined(existing)) {
+      if (isDefined(companyId) && !isDefined(existing.companyId)) {
+        await personRepository.update(existing.id, { companyId });
+      }
+
       return existing.id;
     }
 
@@ -690,6 +806,7 @@ export class BookingCrmWriterService {
             },
           }
         : {}),
+      ...(isDefined(companyId) ? { companyId } : {}),
       position,
       createdBy: CREATED_BY,
     });
