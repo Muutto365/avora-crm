@@ -15,6 +15,7 @@ import { v4 } from 'uuid';
 
 import { BookingPipelineService } from 'src/engine/avora/booking-events/booking-pipeline.service';
 import { parseOidcBearerConfig } from 'src/engine/avora/identity/oidc-bearer.config';
+import { SalesFieldsService } from 'src/engine/avora/provisioning/sales-fields.service';
 import { CoreEntityCacheService } from 'src/engine/core-entity-cache/services/core-entity-cache.service';
 import { ApplicationService } from 'src/engine/core-modules/application/application.service';
 import { UserWorkspaceService } from 'src/engine/core-modules/user-workspace/user-workspace.service';
@@ -108,6 +109,7 @@ export class AvoraProvisioningService {
     private readonly workspaceCacheService: WorkspaceCacheService,
     private readonly coreEntityCacheService: CoreEntityCacheService,
     private readonly bookingPipelineService: BookingPipelineService,
+    private readonly salesFieldsService: SalesFieldsService,
   ) {}
 
   // Idempotent: the tenant id is the key. A repeated call finds the same
@@ -271,9 +273,11 @@ export class AvoraProvisioningService {
       where: { id: workspace.id },
     });
 
-    // On every call, so a tenant that got its booking service after its
-    // workspace is brought up to date by provisioning it again.
+    // On every call, so a workspace from before these fields, or a tenant
+    // that got its booking service after its workspace, is brought up to date
+    // by provisioning it again.
     if (final.activationStatus === WorkspaceActivationStatus.ACTIVE) {
+      await this.salesFieldsService.ensureForWorkspace(final.id);
       await this.bookingPipelineService.ensureForTenant({
         tenantId,
         workspaceId: final.id,
