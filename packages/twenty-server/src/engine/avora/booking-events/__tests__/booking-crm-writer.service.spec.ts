@@ -1,5 +1,7 @@
 import {
   BookingCrmWriterService,
+  businessTaskBody,
+  companyInTaskBody,
   isUnknownSelectOptionError,
   noteBody,
   noteValue,
@@ -15,6 +17,7 @@ import {
   type LeadView,
 } from 'src/engine/avora/booking-events/booking-view.client';
 import { type WorkspaceOrmManager } from 'src/engine/twenty-orm/workspace-orm.manager';
+import { CompanyWorkspaceEntity } from 'src/modules/company/standard-objects/company.workspace-entity';
 import { NoteTargetWorkspaceEntity } from 'src/modules/note/standard-objects/note-target.workspace-entity';
 import { NoteWorkspaceEntity } from 'src/modules/note/standard-objects/note.workspace-entity';
 import { OpportunityWorkspaceEntity } from 'src/modules/opportunity/standard-objects/opportunity.workspace-entity';
@@ -187,7 +190,17 @@ const setUp = () => {
     return { raw: [] };
   });
 
+  // No business ID field unless a test gives the workspace one.
+  const companies = Object.assign(fakeRepository(), {
+    internalContext: {
+      objectIdByNameSingular: {},
+      flatObjectMetadataMaps: { byUniversalIdentifier: {}, universalIdentifierById: {}, universalIdentifiersByApplicationId: {} },
+      flatFieldMetadataMaps: { byUniversalIdentifier: {}, universalIdentifierById: {}, universalIdentifiersByApplicationId: {} },
+    },
+  });
+
   const repositories = new Map<unknown, FakeRepository>([
+    [CompanyWorkspaceEntity, companies],
     [PersonWorkspaceEntity, fakeRepository()],
     [TaskWorkspaceEntity, tasks],
     [TaskTargetWorkspaceEntity, taskTargets],
@@ -770,6 +783,177 @@ describe('BookingCrmWriterService and business removal requests', () => {
     const note = repository(NoteWorkspaceEntity).insert.mock.calls[0][0];
 
     expect(note.title).toBe('Business removal request');
+  });
+
+  // The workspace has the business ID field, as its metadata says it.
+  const withBusinessId = (repository: (entity: unknown) => FakeRepository) =>
+    Object.assign(repository(CompanyWorkspaceEntity), {
+      internalContext: {
+        objectIdByNameSingular: { company: 'company-object' },
+        flatObjectMetadataMaps: {
+          byUniversalIdentifier: { company: { id: 'company-object', fieldIds: ['business-id-field'] } },
+          universalIdentifierById: { 'company-object': 'company' },
+          universalIdentifiersByApplicationId: {},
+        },
+        flatFieldMetadataMaps: {
+          byUniversalIdentifier: { businessId: { id: 'business-id-field', name: 'businessId', type: 'TEXT' } },
+          universalIdentifierById: { 'business-id-field': 'businessId' },
+          universalIdentifiersByApplicationId: {},
+        },
+      },
+    });
+
+  it('links the contact and the opportunity to a company it makes', async () => {
+    const { writer, records, repository } = setUp();
+
+    withBusinessId(repository);
+    await writer.writeLead(WORKSPACE_ID, b2bEvent(), b2bView());
+
+    const company = repository(CompanyWorkspaceEntity).insert.mock.calls[0][0];
+
+    expect(company).toMatchObject({ name: 'Testi Oy', businessId: '1572860-0' });
+    expect(repository(PersonWorkspaceEntity).insert.mock.calls[0][0].companyId).toBe(company.id);
+    expect(records.get(B2B_OPPORTUNITY_ID)?.companyId).toBe(company.id);
+  });
+
+  it('makes the company without a business ID where the workspace has no such field', async () => {
+    const { writer, repository } = setUp();
+
+    await writer.writeLead(WORKSPACE_ID, b2bEvent(), b2bView());
+
+    const company = repository(CompanyWorkspaceEntity).insert.mock.calls[0][0];
+
+    expect(company.name).toBe('Testi Oy');
+    expect(company).not.toHaveProperty('businessId');
+  });
+
+  it('uses the company with the same business ID, and fills in only a missing link', async () => {
+    const { writer, records, repository } = setUp();
+    const people = repository(PersonWorkspaceEntity);
+
+    withBusinessId(repository);
+    repository(CompanyWorkspaceEntity).find.mockResolvedValue([
+      { id: 'trashed', deletedAt: '2026-12-01T00:00:00Z' },
+      { id: 'company-1', deletedAt: null },
+    ]);
+    people.findOne.mockResolvedValueOnce({ id: 'person-1', companyId: null });
+    await writer.writeLead(WORKSPACE_ID, b2bEvent(), b2bView());
+
+    expect(repository(CompanyWorkspaceEntity).insert).not.toHaveBeenCalled();
+    expect(people.update).toHaveBeenCalledWith('person-1', { companyId: 'company-1' });
+    expect(records.get(B2B_OPPORTUNITY_ID)?.companyId).toBe('company-1');
+
+    people.update.mockClear();
+    people.findOne.mockResolvedValueOnce({ id: 'person-1', companyId: 'chosen-by-a-person' });
+    await writer.writeLead(WORKSPACE_ID, b2bEvent('0193a5b2-0000-7000-8000-000000000032'), b2bView());
+
+    expect(people.update).not.toHaveBeenCalled();
+  });
+
+  it('does not take a namesake with another business ID for the company', async () => {
+    const { writer, repository } = setUp();
+    const companies = repository(CompanyWorkspaceEntity);
+
+    withBusinessId(repository);
+    companies.find
+      // By business ID, then by name.
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'other', businessId: '7654321-0' }]);
+    await writer.writeLead(WORKSPACE_ID, b2bEvent(), b2bView());
+
+    expect(companies.insert).toHaveBeenCalledTimes(1);
+  });
+
+  it('neither restores nor remakes a company a person trashed', async () => {
+    const { writer, records, repository } = setUp();
+
+    withBusinessId(repository);
+    repository(CompanyWorkspaceEntity).find.mockResolvedValue([
+      { id: 'trashed', deletedAt: '2026-12-01T00:00:00Z' },
+    ]);
+    await writer.writeLead(WORKSPACE_ID, b2bEvent(), b2bView());
+
+    expect(repository(CompanyWorkspaceEntity).insert).not.toHaveBeenCalled();
+    expect(records.get(B2B_OPPORTUNITY_ID)).not.toHaveProperty('companyId');
+  });
+
+  it('takes a namesake without a business ID, and gives it the one the request has', async () => {
+    const { writer, records, repository } = setUp();
+    const companies = repository(CompanyWorkspaceEntity);
+
+    withBusinessId(repository);
+    companies.find
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'company-1', businessId: null, deletedAt: null }]);
+    await writer.writeLead(WORKSPACE_ID, b2bEvent(), b2bView());
+
+    expect(companies.insert).not.toHaveBeenCalled();
+    expect(companies.update).toHaveBeenCalledWith('company-1', { businessId: '1572860-0' });
+    expect(records.get(B2B_OPPORTUNITY_ID)?.companyId).toBe('company-1');
+  });
+
+  it('links the company on any event of the request', async () => {
+    const { writer, records } = setUp();
+
+    await writer.writeLead(WORKSPACE_ID, { ...b2bEvent(), name: 'quote_saved' }, b2bView());
+
+    expect(records.get(B2B_OPPORTUNITY_ID)?.companyId).toEqual(expect.any(String));
+  });
+
+  it('reads the company back from the task it wrote', () => {
+    const body = (company: LeadView['company']) => businessTaskBody(b2bEvent(), b2bView({ company }));
+
+    expect(companyInTaskBody(body({ name: 'A_B (Oy), Ltd', business_id: '1572860-0' }))).toEqual({
+      name: 'A_B (Oy), Ltd',
+      business_id: '1572860-0',
+    });
+    expect(companyInTaskBody(body({ name: 'Testi Oy', business_id: null }))).toEqual({
+      name: 'Testi Oy',
+      business_id: null,
+    });
+    expect(companyInTaskBody(body(null))).toBeNull();
+  });
+
+  it('gives earlier requests their company, and leaves a link a person made', async () => {
+    const { writer, records, taskRecords, repository } = setUp();
+
+    await writer.writeLead(WORKSPACE_ID, b2bEvent(), b2bView());
+
+    const task = [...taskRecords.values()][0] as { id: string };
+
+    repository(TaskWorkspaceEntity).find.mockResolvedValue([task]);
+    repository(TaskTargetWorkspaceEntity).find.mockResolvedValue([
+      { taskId: task.id, targetOpportunityId: B2B_OPPORTUNITY_ID },
+    ]);
+    records.set(B2B_OPPORTUNITY_ID, {
+      id: B2B_OPPORTUNITY_ID,
+      deletedAt: null,
+      companyId: null,
+      pointOfContactId: 'person-1',
+    });
+    repository(PersonWorkspaceEntity).findOne.mockResolvedValue({ id: 'person-1', companyId: null });
+
+    expect(await writer.linkCompaniesOfBusinessRequests(WORKSPACE_ID)).toBe(1);
+
+    const companyId = records.get(B2B_OPPORTUNITY_ID)?.companyId;
+
+    expect(companyId).toEqual(expect.any(String));
+    expect(repository(PersonWorkspaceEntity).update).toHaveBeenCalledWith('person-1', { companyId });
+
+    records.set(B2B_OPPORTUNITY_ID, { id: B2B_OPPORTUNITY_ID, deletedAt: null, companyId: 'by-a-person' });
+
+    expect(await writer.linkCompaniesOfBusinessRequests(WORKSPACE_ID)).toBe(0);
+    expect(records.get(B2B_OPPORTUNITY_ID)?.companyId).toBe('by-a-person');
+  });
+
+  it('makes no company for a moving customer', async () => {
+    const { writer, repository } = setUp();
+
+    await writer.write(WORKSPACE_ID, bookingEvent('created'), makeView());
+    await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+
+    expect(repository(CompanyWorkspaceEntity).insert).not.toHaveBeenCalled();
+    expect(repository(PersonWorkspaceEntity).insert.mock.calls[0][0]).not.toHaveProperty('companyId');
   });
 
   it('never makes a second task, on a replay or a later event', async () => {

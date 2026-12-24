@@ -62,7 +62,13 @@ its contact and timeline notes for each booking
   business customer / arrange inspection", with the company, contact, price
   range and requested inspection. The task's id is derived from the lead, so
   a replay never makes a second one, even after it is done or trashed; a
-  trashed opportunity gets no task.
+  trashed opportunity gets no task. The contact and the opportunity are
+  linked to the business's company record: the one with its business ID
+  (where the workspace has a `businessId` field), else one of the same name
+  (in any case) without another business ID, which is then given this one,
+  else a new one. A link a person made is kept, and a company in the trash
+  is neither restored nor made again. Provisioning a tenant links the
+  requests written before this, from the company their task names.
 - **Records people deleted** are left alone. An opportunity in the trash gets
   no updates, notes or contact. A contact in the trash is never restored; the
   opportunity is then written without a point of contact.
