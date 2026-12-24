@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import { FieldActorSource } from 'twenty-shared/types';
 import { isDefined } from 'twenty-shared/utils';
+import { ILike, In } from 'typeorm';
 import { v4 } from 'uuid';
 
 import {
@@ -252,6 +253,23 @@ export const businessTaskBody = (event: LeadEvent, view: LeadView): string => {
   return lines.join('\n');
 };
 
+// The company as businessTaskBody wrote it: "Company: <name>, <business ID>",
+// either part possibly missing.
+export const companyInTaskBody = (markdown: unknown): LeadView['company'] => {
+  const line = typeof markdown === 'string' ? /^Company: (.+)$/m.exec(markdown)?.[1] : undefined;
+
+  if (!isDefined(line)) {
+    return null;
+  }
+
+  const text = line.replace(/\\(.)/g, '$1').trim();
+  const businessId = /(?:^|, )(\d{6,7}-\d)$/.exec(text);
+
+  return businessId === null
+    ? { name: text, business_id: null }
+    : { name: text.slice(0, businessId.index) || null, business_id: businessId[1] };
+};
+
 export const leadNoteBody = (
   event: LeadEvent,
   view: LeadView,
@@ -450,11 +468,10 @@ export class BookingCrmWriterService {
       module: event.lead.module,
       view,
       ...(isBusinessRequest
-        ? {
-            name: opportunityName(event.lead.module, view.move_date, view.company?.name ?? view.contact.name),
-            company: view.company,
-          }
+        ? { name: opportunityName(event.lead.module, view.move_date, view.company?.name ?? view.contact.name) }
         : {}),
+      // Whatever the event: the company belongs to the request.
+      ...(view.kind === 'b2b_request' ? { company: view.company } : {}),
       stage: leadStage(view, isBusinessRequest),
       noteId: stableId(`${event.lead.reference}#${event.id}`),
       noteTitle: NOTE_TITLE_FOR_LEAD_EVENT[event.name],
@@ -658,6 +675,76 @@ export class BookingCrmWriterService {
     }
   }
 
+  // Business requests written before their company was linked: the company is
+  // read from the request's follow-up task. Only empty links are filled in,
+  // so it can run any number of times.
+  async linkCompaniesOfBusinessRequests(workspaceId: string): Promise<number> {
+    return this.workspaceOrmManager.executeInWorkspaceContext(async () => {
+      const tasks = await this.workspaceOrmManager
+        .getRepository(TaskWorkspaceEntity, { shouldBypassPermissionChecks: true })
+        .find({
+          where: {
+            title: BUSINESS_REQUEST_TASK_TITLE,
+            createdBy: { source: CREATED_BY.source, name: CREATED_BY.name },
+          },
+          withDeleted: true,
+        });
+
+      if (tasks.length === 0) {
+        return 0;
+      }
+
+      const targets = await this.workspaceOrmManager
+        .getRepository(TaskTargetWorkspaceEntity, { shouldBypassPermissionChecks: true })
+        .find({ where: { taskId: In(tasks.map(({ id }) => id)) }, withDeleted: true });
+      let linked = 0;
+
+      for (const task of tasks) {
+        const opportunityId = targets.find(({ taskId }) => taskId === task.id)?.targetOpportunityId;
+        const company = companyInTaskBody(task.bodyV2?.markdown);
+        const opportunity = isDefined(opportunityId)
+          ? await this.findOpportunity(opportunityId)
+          : null;
+
+        if (
+          !isDefined(company) ||
+          !isDefined(opportunity) ||
+          isDefined(opportunity.deletedAt) ||
+          isDefined(opportunity.companyId)
+        ) {
+          continue;
+        }
+
+        const companyId = await this.ensureCompany(company);
+
+        if (!isDefined(companyId)) {
+          continue;
+        }
+
+        await this.opportunities().update(opportunity.id, { companyId });
+        await this.linkPersonToCompany(opportunity.pointOfContactId, companyId);
+        linked += 1;
+      }
+
+      return linked;
+    }, buildSystemAuthContext(workspaceId));
+  }
+
+  private async linkPersonToCompany(personId: string | null, companyId: string): Promise<void> {
+    if (!isDefined(personId)) {
+      return;
+    }
+
+    const personRepository = this.workspaceOrmManager.getRepository(PersonWorkspaceEntity, {
+      shouldBypassPermissionChecks: true,
+    });
+    const person = await personRepository.findOne({ where: { id: personId } });
+
+    if (isDefined(person) && !isDefined(person.companyId)) {
+      await personRepository.update(person.id, { companyId });
+    }
+  }
+
   // Whether this workspace's companies have a business ID: a custom field, so
   // a workspace may not have it yet.
   private companiesHaveBusinessId(): boolean {
@@ -686,8 +773,9 @@ export class BookingCrmWriterService {
 
   // The company record of the business that asked: the one with its business
   // ID, else one of the same name that has no other business ID, else a new
-  // one. An existing company is left as people keep it. One a person trashed
-  // is neither restored nor made again.
+  // one. An existing company is left as people keep it, except that a missing
+  // business ID is filled in: a second business of that name is then told
+  // apart. One a person trashed is neither restored nor made again.
   private async ensureCompany(company: LeadView['company']): Promise<string | null> {
     const businessId = stripInvisible(company?.business_id ?? '').toUpperCase();
     const name = stripInvisible(company?.name ?? '').slice(0, 200) || businessId;
@@ -712,16 +800,27 @@ export class BookingCrmWriterService {
     }
 
     const namesakes = await companyRepository.find({
-      where: { name },
+      where: { name: ILike(name.replace(/[\\%_]/g, (character) => `\\${character}`)) },
       order: { createdAt: 'ASC' },
+      withDeleted: true,
     });
-    const namesake = namesakes.find((record) => {
+    const sameBusiness = namesakes.filter((record) => {
       const other = (record as { businessId?: string | null }).businessId;
 
       return !isDefined(other) || other === '' || businessId === '' || other === businessId;
     });
 
-    if (isDefined(namesake)) {
+    if (sameBusiness.length > 0) {
+      const namesake = sameBusiness.find((record) => !isDefined(record.deletedAt));
+
+      if (!isDefined(namesake)) {
+        return null;
+      }
+
+      if (hasBusinessId && !(namesake as { businessId?: string | null }).businessId) {
+        await companyRepository.update(namesake.id, { [COMPANY_BUSINESS_ID_FIELD]: businessId });
+      }
+
       return namesake.id;
     }
 

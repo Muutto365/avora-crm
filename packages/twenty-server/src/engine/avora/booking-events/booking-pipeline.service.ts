@@ -6,7 +6,10 @@ import { isDefined } from 'twenty-shared/utils';
 import { In } from 'typeorm';
 import { v4 } from 'uuid';
 
-import { CREATED_BY } from 'src/engine/avora/booking-events/booking-crm-writer.service';
+import {
+  BookingCrmWriterService,
+  CREATED_BY,
+} from 'src/engine/avora/booking-events/booking-crm-writer.service';
 import {
   BOOKING_PIPELINE_STAGES,
   stableId,
@@ -56,6 +59,7 @@ export class BookingPipelineService {
     private readonly fieldMetadataService: FieldMetadataService,
     private readonly workspaceCacheService: WorkspaceCacheService,
     private readonly workspaceOrmManager: WorkspaceOrmManager,
+    private readonly bookingCrmWriterService: BookingCrmWriterService,
   ) {}
 
   // Idempotent, and nothing for a tenant without a booking service.
@@ -76,9 +80,15 @@ export class BookingPipelineService {
       defaultStage,
     );
 
+    const linked =
+      await this.bookingCrmWriterService.linkCompaniesOfBusinessRequests(
+        workspaceId,
+      );
+
     this.logger.log(
       `Booking pipeline of workspace ${workspaceId}: ${added} stages added; ` +
-        `${checked} booking opportunities checked, ${repaired} given their stage, ${leftAlone} left as people have them`,
+        `${checked} booking opportunities checked, ${repaired} given their stage, ${leftAlone} left as people have them; ` +
+        `${linked} business requests given their company`,
     );
   }
 

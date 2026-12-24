@@ -160,6 +160,7 @@ const setUp = ({
       executeInWorkspaceContext: (work: () => unknown) => work(),
       getRepository: (entity: unknown) => repositories.get(entity),
     } as never,
+    { linkCompaniesOfBusinessRequests: jest.fn().mockResolvedValue(0) } as never,
   );
 
   return {
