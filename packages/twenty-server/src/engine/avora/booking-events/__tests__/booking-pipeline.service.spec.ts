@@ -25,6 +25,7 @@ type Option = {
 type StoredNote = {
   id: string;
   opportunityId: string;
+  title?: string;
   markdown: string;
   createdBy: { source: string; name: string };
 };
@@ -48,13 +49,14 @@ const setUp = ({
   options?: Option[];
   hasBookingService?: boolean;
   opportunities?: Record<string, string>;
-  notes?: { opportunityId: string; markdown: string; byPerson?: boolean }[];
+  notes?: { opportunityId: string; title?: string; markdown: string; byPerson?: boolean }[];
 } = {}) => {
   const workspace = { options };
   const stages = new Map(Object.entries(opportunities));
   const storedNotes: StoredNote[] = notes.map((note, index) => ({
     id: `note-${index}`,
     opportunityId: note.opportunityId,
+    title: note.title,
     markdown: note.markdown,
     createdBy: note.byPerson
       ? { source: 'MANUAL', name: 'A Person' }
@@ -93,11 +95,13 @@ const setUp = ({
         insert: jest.fn(
           async (note: {
             id: string;
+            title: string;
             bodyV2: { markdown: string };
             createdBy: { source: string; name: string };
           }) => {
             pendingNotes.set(note.id, {
               id: note.id,
+              title: note.title,
               markdown: note.bodyV2.markdown,
               createdBy: note.createdBy,
             });
@@ -113,6 +117,7 @@ const setUp = ({
             targetOpportunityId: note.opportunityId,
             note: {
               id: note.id,
+              title: note.title,
               bodyV2: { markdown: note.markdown },
               createdBy: note.createdBy,
             },
@@ -198,9 +203,10 @@ describe('BookingPipelineService stages', () => {
     expect(
       workspace.options.slice(4).map(({ value, position }) => [value, position]),
     ).toEqual([
-      ['QUOTE_SENT', 8],
-      ['MANUAL_REVIEW', 9],
-      ['FOLLOW_UP', 10],
+      ['PRICE_SEEN', 8],
+      ['QUOTE_SENT', 9],
+      ['MANUAL_REVIEW', 10],
+      ['FOLLOW_UP', 11],
     ]);
   });
 
@@ -313,5 +319,57 @@ describe('BookingPipelineService repair', () => {
     await ensure();
 
     expect(storedNotes).toHaveLength(1);
+  });
+});
+
+describe('BookingPipelineService and leads written in the quote stage', () => {
+  const opened = 'Agreement opened';
+  const quoteSet = stageSetLine('QUOTE_SENT');
+
+  it('gives an open lead its own stage, once, also one repaired before', async () => {
+    const { ensure, stages, storedNotes } = setUp({
+      opportunities: { lead: 'QUOTE_SENT', repaired: 'QUOTE_SENT' },
+      notes: [
+        { opportunityId: 'lead', title: opened, markdown: quoteSet },
+        { opportunityId: 'repaired', title: opened, markdown: 'Booking stage: QUOTE_SENT' },
+        { opportunityId: 'repaired', title: 'Stage set from booking', markdown: quoteSet },
+      ],
+    });
+
+    await ensure();
+    expect(Object.fromEntries(stages)).toEqual({ lead: 'PRICE_SEEN', repaired: 'PRICE_SEEN' });
+
+    // A person moves one back: a later run leaves it there.
+    stages.set('lead', 'QUOTE_SENT');
+    await ensure();
+    expect(stages.get('lead')).toBe('QUOTE_SENT');
+    expect(storedNotes).toHaveLength(5);
+  });
+
+  it('leaves saved quotes and stages people set', async () => {
+    const opportunities = {
+      saved: 'QUOTE_SENT',
+      savedAndRepaired: 'QUOTE_SENT',
+      movedByPerson: 'MEETING',
+      keptByNote: 'QUOTE_SENT',
+    };
+    const { ensure, stages, opportunityRepository } = setUp({
+      opportunities,
+      notes: [
+        { opportunityId: 'saved', title: opened, markdown: quoteSet },
+        { opportunityId: 'saved', title: 'Booking saved for later', markdown: quoteSet },
+        { opportunityId: 'savedAndRepaired', title: opened, markdown: 'Booking stage: QUOTE_SENT' },
+        { opportunityId: 'savedAndRepaired', title: 'Booking saved for later', markdown: 'Booking stage: QUOTE_SENT' },
+        { opportunityId: 'savedAndRepaired', title: 'Stage set from booking', markdown: quoteSet },
+        { opportunityId: 'movedByPerson', title: opened, markdown: quoteSet },
+        { opportunityId: 'keptByNote', title: opened, markdown: quoteSet },
+        { opportunityId: 'keptByNote', title: 'Keep', markdown: 'Booking stage: QUOTE_SENT', byPerson: true },
+      ],
+    });
+
+    await ensure();
+
+    expect(opportunityRepository.update).not.toHaveBeenCalled();
+    expect(Object.fromEntries(stages)).toEqual(opportunities);
   });
 });

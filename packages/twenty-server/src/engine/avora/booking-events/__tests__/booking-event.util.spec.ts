@@ -4,6 +4,7 @@ import {
   BUSINESS_REQUEST_CLOSED_STAGE,
   BUSINESS_REQUEST_OPEN_STAGE,
   LEAD_OPEN_STAGE,
+  LEAD_QUOTE_SAVED_STAGE,
   NOTE_TITLE_FOR_EVENT,
   NOTE_TITLE_FOR_LEAD_EVENT,
   opportunityIdForBooking,
@@ -152,6 +153,7 @@ describe('the opportunity of a booking', () => {
     for (const stage of [
       ...statuses.map(stageForStatus),
       LEAD_OPEN_STAGE,
+      LEAD_QUOTE_SAVED_STAGE,
       BUSINESS_REQUEST_OPEN_STAGE,
       BUSINESS_REQUEST_CLOSED_STAGE,
     ]) {

@@ -486,7 +486,7 @@ const salesFieldsChecks = async () => {
 // (the staff tenant), and the repair of opportunities written before their
 // workspace had them.
 const bookingPipelineChecks = async () => {
-  const bookingStages = ['QUOTE_SENT', 'MANUAL_REVIEW', 'FOLLOW_UP', 'LOST'];
+  const bookingStages = ['PRICE_SEEN', 'QUOTE_SENT', 'MANUAL_REVIEW', 'FOLLOW_UP', 'LOST'];
   const stageOptions = async (token) => {
     const result = await gql(
       '/metadata',

@@ -430,6 +430,16 @@ describe('leads', () => {
     expect(parseLeadView(leadBody({ move_date: '2026-02-31' }))).toBeUndefined();
   });
 
+  it('reads marketing consent only as the booking service states it', () => {
+    for (const state of ['granted', 'denied', 'not_asked']) {
+      expect(parseLeadView(leadBody({ marketing_consent: state }))?.marketing_consent).toBe(state);
+    }
+
+    for (const other of [undefined, null, true, 'yes']) {
+      expect(parseLeadView(leadBody({ marketing_consent: other }))?.marketing_consent).toBeNull();
+    }
+  });
+
   it('reads a booking view\'s lead, and refuses the whole view when the lead is malformed', async () => {
     expect(parseBookingView(viewBody({ lead: LEAD }))?.lead).toBe(LEAD);
     expect(parseBookingView(viewBody())?.lead).toBeNull();
