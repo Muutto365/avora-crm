@@ -12,6 +12,7 @@ import {
   BUSINESS_REQUEST_OPEN_STAGE,
   BUSINESS_REQUEST_TASK_TITLE,
   LEAD_OPEN_STAGE,
+  LEAD_QUOTE_SAVED_STAGE,
   type LeadEvent,
   NOTE_TITLE_FOR_EVENT,
   NOTE_TITLE_FOR_LEAD_EVENT,
@@ -26,7 +27,7 @@ import {
   stripInvisible,
 } from 'src/engine/avora/booking-events/booking-event.util';
 import {
-  parseStageMarker,
+  newestStageMarker,
   type StageMarker,
   stageNotAvailableLine,
   stageSetLine,
@@ -270,6 +271,12 @@ export const companyInTaskBody = (markdown: unknown): LeadView['company'] => {
     : { name: text.slice(0, businessId.index) || null, business_id: businessId[1] };
 };
 
+const MARKETING_CONSENT_LABEL: Record<NonNullable<LeadView['marketing_consent']>, string> = {
+  granted: 'granted',
+  denied: 'denied',
+  not_asked: 'not asked',
+};
+
 export const leadNoteBody = (
   event: LeadEvent,
   view: LeadView,
@@ -300,6 +307,10 @@ export const leadNoteBody = (
     add('Opened', String(view.open_count));
   }
 
+  if (view.marketing_consent !== null) {
+    add('Marketing consent', MARKETING_CONSENT_LABEL[view.marketing_consent]);
+  }
+
   add('Booking', view.booking);
   add('Recorded by', event.actor);
   add('At', event.occurredAt);
@@ -311,10 +322,15 @@ export const leadNoteBody = (
   return lines.join('\n');
 };
 
-// The stage a lead event derives. An open agreement lead is a quote sent; a
-// business request waits for a person to call; a closed request is lost; a
-// converted lead leaves the stage to its booking's events.
-const leadStage = (view: LeadView, isBusinessRequest: boolean): string | undefined => {
+// The stage a lead event derives. An open agreement lead has seen its price;
+// one whose quote was saved is where a reserved booking is; a business
+// request waits for a person to call; a closed request is lost; a converted
+// lead leaves the stage to its booking's events.
+const leadStage = (
+  view: LeadView,
+  eventName: LeadEvent['name'],
+  isBusinessRequest: boolean,
+): string | undefined => {
   if (view.status === 'converted') {
     return undefined;
   }
@@ -323,7 +339,11 @@ const leadStage = (view: LeadView, isBusinessRequest: boolean): string | undefin
     return view.status === 'closed' ? BUSINESS_REQUEST_CLOSED_STAGE : BUSINESS_REQUEST_OPEN_STAGE;
   }
 
-  return view.status === 'open' ? LEAD_OPEN_STAGE : undefined;
+  if (view.status !== 'open') {
+    return undefined;
+  }
+
+  return eventName === 'quote_saved' ? LEAD_QUOTE_SAVED_STAGE : LEAD_OPEN_STAGE;
 };
 
 // What one event writes to one opportunity.
@@ -472,7 +492,7 @@ export class BookingCrmWriterService {
         : {}),
       // Whatever the event: the company belongs to the request.
       ...(view.kind === 'b2b_request' ? { company: view.company } : {}),
-      stage: leadStage(view, isBusinessRequest),
+      stage: leadStage(view, event.name, isBusinessRequest),
       noteId: stableId(`${event.lead.reference}#${event.id}`),
       noteTitle: NOTE_TITLE_FOR_LEAD_EVENT[event.name],
       noteBody: (stageLine) => leadNoteBody(event, view, stageLine),
@@ -635,18 +655,15 @@ export class BookingCrmWriterService {
       take: 50,
     });
 
-    for (const target of targets) {
-      const marker = parseStageMarker(
-        (target as { note?: { bodyV2?: { markdown?: unknown } | null } | null })
-          .note?.bodyV2?.markdown,
-      );
+    return newestStageMarker(
+      targets.map((target) => {
+        const { note } = target as {
+          note?: { title?: string | null; bodyV2?: { markdown?: unknown } | null } | null;
+        };
 
-      if (isDefined(marker)) {
-        return marker;
-      }
-    }
-
-    return undefined;
+        return { title: note?.title, markdown: note?.bodyV2?.markdown };
+      }),
+    )?.marker;
   }
 
   private async tryWithStage(

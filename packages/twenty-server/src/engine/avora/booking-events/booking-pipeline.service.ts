@@ -16,7 +16,8 @@ import {
 } from 'src/engine/avora/booking-events/booking-event.util';
 import { BookingEventsSettings } from 'src/engine/avora/booking-events/booking-events.controller';
 import {
-  parseStageMarker,
+  newestStageMarker,
+  STAGE_REPAIR_NOTE_TITLE,
   type StageMarker,
   stageSetLine,
 } from 'src/engine/avora/booking-events/booking-stage-marker.util';
@@ -31,14 +32,18 @@ import { NoteTargetWorkspaceEntity } from 'src/modules/note/standard-objects/not
 import { NoteWorkspaceEntity } from 'src/modules/note/standard-objects/note.workspace-entity';
 import { OpportunityWorkspaceEntity } from 'src/modules/opportunity/standard-objects/opportunity.workspace-entity';
 
-export const STAGE_REPAIR_NOTE_TITLE = 'Stage set from booking';
-
 const REPAIR_BATCH_SIZE = 50;
 
 const BOOKING_STAGE_VALUES: ReadonlySet<string> = new Set(
   BOOKING_PIPELINE_STAGES.map(({ value }) => value),
 );
 
+type StoredNote = {
+  id: string;
+  title?: string | null;
+  bodyV2?: { markdown?: unknown } | null;
+  createdBy?: { source?: unknown; name?: unknown } | null;
+};
 type MarkedNote = { id: string; marker: StageMarker; isByBooking: boolean };
 
 export type StageRepairResult = {
@@ -234,34 +239,41 @@ export class BookingPipelineService {
         relations: ['note'],
         order: { createdAt: 'DESC' },
       });
-    const newest = new Map<string, MarkedNote>();
+    const notesByOpportunity = new Map<string, StoredNote[]>();
 
     for (const target of targets) {
       const { targetOpportunityId, note } = target as {
         targetOpportunityId?: string | null;
-        note?: {
-          id: string;
-          bodyV2?: { markdown?: unknown } | null;
-          createdBy?: { source?: unknown; name?: unknown } | null;
-        } | null;
+        note?: StoredNote | null;
       };
-      const marker = parseStageMarker(note?.bodyV2?.markdown);
 
-      if (
-        !isDefined(targetOpportunityId) ||
-        !isDefined(note) ||
-        !isDefined(marker) ||
-        newest.has(targetOpportunityId)
-      ) {
+      if (isDefined(targetOpportunityId) && isDefined(note)) {
+        const notes = notesByOpportunity.get(targetOpportunityId) ?? [];
+
+        notes.push(note);
+        notesByOpportunity.set(targetOpportunityId, notes);
+      }
+    }
+
+    const newest = new Map<string, MarkedNote>();
+
+    for (const [opportunityId, notes] of notesByOpportunity) {
+      const found = newestStageMarker(
+        notes.map(({ title, bodyV2 }) => ({ title, markdown: bodyV2?.markdown })),
+      );
+
+      if (!isDefined(found)) {
         continue;
       }
 
-      newest.set(targetOpportunityId, {
-        id: note.id,
-        marker,
+      const { id, createdBy } = notes[found.index];
+
+      newest.set(opportunityId, {
+        id,
+        marker: found.marker,
         isByBooking:
-          note.createdBy?.source === CREATED_BY.source &&
-          note.createdBy?.name === CREATED_BY.name,
+          createdBy?.source === CREATED_BY.source &&
+          createdBy?.name === CREATED_BY.name,
       });
     }
 

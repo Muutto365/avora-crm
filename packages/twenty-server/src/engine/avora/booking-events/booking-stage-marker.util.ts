@@ -1,5 +1,13 @@
 import { isDefined } from 'twenty-shared/utils';
 
+import {
+  LEAD_OPEN_STAGE,
+  LEGACY_LEAD_OPEN_STAGE,
+  NOTE_TITLE_FOR_LEAD_EVENT,
+} from 'src/engine/avora/booking-events/booking-event.util';
+
+export const STAGE_REPAIR_NOTE_TITLE = 'Stage set from booking';
+
 // The line each note of a status-changing event ends with: the stage booking
 // derived, and whether the opportunity could take it.
 //
@@ -55,4 +63,48 @@ export const parseStageMarker = (markdown: unknown): StageMarker | undefined => 
   }
 
   return { kind: 'plain', stage: plain };
+};
+
+type StageNote = { title?: string | null; markdown?: unknown };
+
+// The newest stage marker of an opportunity's notes (newest first), and the
+// index of the note that carries it.
+//
+// An open lead used to share its stage with a saved quote. Such a marker is
+// read as the lead's own stage, not available then, so the rules for a stage
+// still owed apply: the opportunity moves only if nobody has moved it since.
+// A repair's note does not say what it repaired; the marked note before it does.
+export const newestStageMarker = (
+  notes: StageNote[],
+): { marker: StageMarker; index: number } | undefined => {
+  const marked = notes.flatMap(({ title, markdown }, index) => {
+    const marker = parseStageMarker(markdown);
+
+    return isDefined(marker) ? [{ title, marker, index }] : [];
+  });
+  const newest = marked[0];
+
+  if (!isDefined(newest)) {
+    return undefined;
+  }
+
+  const origin = marked.find(({ title }) => title !== STAGE_REPAIR_NOTE_TITLE);
+  const { marker, index } = newest;
+
+  if (
+    origin?.title !== NOTE_TITLE_FOR_LEAD_EVENT.agreement_opened ||
+    marker.stage !== LEGACY_LEAD_OPEN_STAGE
+  ) {
+    return { marker, index };
+  }
+
+  return {
+    marker: {
+      kind: 'not_available',
+      stage: LEAD_OPEN_STAGE,
+      keptStage:
+        marker.kind === 'not_available' ? marker.keptStage : LEGACY_LEAD_OPEN_STAGE,
+    },
+    index,
+  };
 };

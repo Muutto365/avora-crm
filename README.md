@@ -36,17 +36,23 @@ its contact and timeline notes for each booking
   was kept. `Booking stage: <STAGE>` (the older form) counts as set. A person
   can write any of these to keep their stage until the booking's status really
   changes.
-- **Stages.** Bookings and leads use four stages the standard pipeline lacks:
-  `QUOTE_SENT`, `MANUAL_REVIEW`, `FOLLOW_UP` and `LOST`. Provisioning a
+- **Stages.** Bookings and leads use five stages the standard pipeline lacks:
+  `PRICE_SEEN` (an open lead: the customer saw the price in the agreement and
+  neither saved the quote nor booked), `QUOTE_SENT` (a saved quote),
+  `MANUAL_REVIEW`, `FOLLOW_UP` and `LOST`. Provisioning a
   tenant that has an entry in `AVORA_BOOKING_VIEW_CLIENTS` adds the missing
   ones after the existing options and changes no existing option. It then sets
   the stage of opportunities that were written while it was not available and
-  that nobody has moved since. Both run on every provisioning call and change
-  nothing when there is nothing to do; an option a person removed comes back.
+  that nobody has moved since, and moves open leads written in `QUOTE_SENT`,
+  before `PRICE_SEEN` existed, to `PRICE_SEEN` on the same terms. Both run on
+  every provisioning call and change nothing when there is nothing to do; an
+  option a person removed comes back.
 - **Leads.** With `AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX` set and a tenant's
   `lead_view_url` configured, a lead event (a customer who opened or saved an
-  agreement before booking) becomes an opportunity in the quote stage, with
-  an id derived from the lead's reference. A booking that converted from a
+  agreement before booking) becomes an opportunity in the `PRICE_SEEN` stage
+  (`QUOTE_SENT` for a saved quote), with an id derived from the lead's
+  reference. Its note says whether the customer allowed marketing, as the
+  booking service reports it; a lead by itself is never consent. A booking that converted from a
   lead names it in its view, and its events then write to that same
   opportunity, so a lead and its booking stay one record. Only the view
   links a booking to a lead: a lead named in the event is a cross-check, and
@@ -82,7 +88,7 @@ its contact and timeline notes for each booking
 - **Reopened leads.** A lead whose booking died is open again when the
   customer reopens the agreement, and its next event moves the opportunity
   from the stage the dead booking left (FOLLOW_UP or LOST) back to
-  QUOTE_SENT, even if a person had kept it there on purpose.
+  PRICE_SEEN, even if a person had kept it there on purpose.
 - **What a trashed lead opportunity loses.** A booking whose lead's
   opportunity is in the trash gets its own opportunity: the lead's history
   stays in the trashed record and is not carried over, and restoring the

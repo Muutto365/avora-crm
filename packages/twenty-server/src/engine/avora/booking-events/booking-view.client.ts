@@ -70,6 +70,9 @@ export type LeadView = {
   size: string | null;
   has_additional_details: boolean | null;
   open_count: number | null;
+  // Whether the customer allowed marketing, as the booking service holds it;
+  // null when it does not say. A lead is never consent by itself.
+  marketing_consent: 'granted' | 'denied' | 'not_asked' | null;
   company: { name: string | null; business_id: string | null } | null;
   price_range: { low: string; high: string; currency: string; vat_included: boolean } | null;
   inspection: { date: string; window: string | null } | null;
@@ -466,6 +469,12 @@ export const parseLeadView = (body: unknown): LeadView | undefined => {
     has_additional_details:
       typeof body.has_additional_details === 'boolean' ? body.has_additional_details : null,
     open_count: typeof body.open_count === 'number' ? body.open_count : null,
+    marketing_consent:
+      body.marketing_consent === 'granted' ||
+      body.marketing_consent === 'denied' ||
+      body.marketing_consent === 'not_asked'
+        ? body.marketing_consent
+        : null,
     company:
       company !== undefined
         ? { name: stringOrNull(company.name), business_id: stringOrNull(company.business_id) }
