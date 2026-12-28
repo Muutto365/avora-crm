@@ -1,8 +1,8 @@
 import {
   BOOKING_EVENT_NAMES,
   BOOKING_PIPELINE_STAGES,
-  BUSINESS_REQUEST_CLOSED_STAGE,
   BUSINESS_REQUEST_OPEN_STAGE,
+  LEAD_CLOSED_STAGE,
   LEAD_OPEN_STAGE,
   LEAD_QUOTE_SAVED_STAGE,
   NOTE_TITLE_FOR_EVENT,
@@ -155,7 +155,7 @@ describe('the opportunity of a booking', () => {
       LEAD_OPEN_STAGE,
       LEAD_QUOTE_SAVED_STAGE,
       BUSINESS_REQUEST_OPEN_STAGE,
-      BUSINESS_REQUEST_CLOSED_STAGE,
+      LEAD_CLOSED_STAGE,
     ]) {
       expect(provisioned).toContain(stage);
     }
@@ -230,6 +230,40 @@ describe('lead events', () => {
         actor: 'system:booking/funnel',
       },
     });
+  });
+
+  it.each(['closed', 'reopened'])('reads a lead that a person %s', (name) => {
+    const parsed = parseBookingEvent(
+      leadEvent({ type: `com.example.booking.lead.${name}` }),
+      PREFIX,
+      LEAD_PREFIX,
+    );
+
+    expect(parsed.kind === 'lead' && parsed.event.name).toBe(name);
+  });
+
+  it.each([
+    ['closed', 'lost', 'lost'],
+    ['closed', 'handled', 'handled'],
+    ['closed', 'something_new', undefined],
+    ['reopened', 'lost', undefined],
+  ])('reads the outcome of a %s lead: %s', (name, outcome, expected) => {
+    const parsed = parseBookingEvent(
+      leadEvent({
+        type: `com.example.booking.lead.${name}`,
+        data: {
+          lead: LEAD,
+          module: 'moving',
+          occurred_at: '2026-12-15T10:29:58Z',
+          actor: 'human:staff',
+          outcome,
+        },
+      }),
+      PREFIX,
+      LEAD_PREFIX,
+    );
+
+    expect(parsed.kind === 'lead' && parsed.event.outcome).toBe(expected);
   });
 
   it('ignores lead events when no lead prefix is configured, and unknown lead events', () => {

@@ -217,7 +217,7 @@ export class BookingEventsController {
     );
 
     if (parsed.kind === 'lead') {
-      return this.receiveLead(parsed.event, viewClient, workspaceId);
+      return this.receiveLead(parsed.event, viewClient, workspaceId, response);
     }
 
     const { event } = parsed;
@@ -317,8 +317,23 @@ export class BookingEventsController {
     event: LeadEvent,
     viewClient: BookingViewClient,
     workspaceId: string,
+    response: Response,
   ) {
     const view = await viewClient.readLead(event.lead.module, event.lead.leadId);
+
+    // Not every kind of lead has a view: closing one that has none is nothing
+    // to act on, not a failed delivery.
+    if (
+      !view.ok &&
+      !view.retryable &&
+      view.code === 'lead_not_found' &&
+      (event.name === 'closed' || event.name === 'reopened')
+    ) {
+      this.logger.warn(`Lead event ${event.id} (${event.name}) ignored: the lead has no view`);
+      response.status(202);
+
+      return { status: 'ignored' };
+    }
 
     if (!view.ok) {
       this.logger.warn(`Lead view not read for event ${event.id}: ${view.reason}`);

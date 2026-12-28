@@ -18,14 +18,25 @@ export const STAGE_REPAIR_NOTE_TITLE = 'Stage set from booking';
 //   Booking stage: X                         written before the two were told
 //                                            apart, or by a person to keep
 //                                            their stage
+//
+// The note that closes a lead as lost adds the stage to return to if the lead
+// is opened again:
+//
+//   Stage before closing: Y
 export type StageMarker = {
   kind: 'set' | 'not_available' | 'plain';
   stage: string;
   keptStage?: string;
+  stageBeforeClosing?: string;
 };
 
 const STAGE_MARKER_PATTERN =
   /^Booking stage(?:: ([A-Z0-9_]+)| set: ([A-Z0-9_]+)| not available: ([A-Z0-9_]+)(?:, kept ([A-Z0-9_]+))?)$/m;
+
+const STAGE_BEFORE_CLOSING_PATTERN = /^Stage before closing: ([A-Z0-9_]+)$/m;
+
+export const stageBeforeClosingLine = (stage: string): string =>
+  `Stage before closing: ${stage}`;
 
 export const stageSetLine = (stage: string): string =>
   `Booking stage set: ${stage}`;
@@ -51,7 +62,13 @@ export const parseStageMarker = (markdown: unknown): StageMarker | undefined => 
   const [, plain, set, notAvailable, keptStage] = match;
 
   if (isDefined(set)) {
-    return { kind: 'set', stage: set };
+    const stageBeforeClosing = STAGE_BEFORE_CLOSING_PATTERN.exec(markdown)?.[1];
+
+    return {
+      kind: 'set',
+      stage: set,
+      ...(isDefined(stageBeforeClosing) ? { stageBeforeClosing } : {}),
+    };
   }
 
   if (isDefined(notAvailable)) {

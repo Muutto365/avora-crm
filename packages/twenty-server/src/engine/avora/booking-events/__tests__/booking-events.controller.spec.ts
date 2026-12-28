@@ -346,6 +346,27 @@ describe('BookingEventsController and leads', () => {
     });
   });
 
+  it.each(['closed', 'reopened'])(
+    'answers 202 when a lead without a view is %s, and 422 when another event has none',
+    async (name) => {
+      const leadViewResult: LeadViewResult = {
+        ok: false,
+        retryable: false,
+        code: 'lead_not_found',
+        reason: 'x',
+      };
+      const { controller, response, writeLead } = setUp({ leadViewResult });
+      const body = { ...leadEventBody(), type: `com.example.booking.lead.${name}` };
+
+      expect(await controller.receive(request(body), response)).toEqual({ status: 'ignored' });
+      expect(response.status).toHaveBeenCalledWith(202);
+      expect(writeLead).not.toHaveBeenCalled();
+      await expect(controller.receive(request(leadEventBody()), response)).rejects.toMatchObject({
+        status: 422,
+      });
+    },
+  );
+
   it('acknowledges and drops lead events while no lead prefix is configured', async () => {
     const { controller, response, readLead } = setUp({ leadTypePrefix: null });
 
