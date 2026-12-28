@@ -16,7 +16,8 @@ import {
 } from 'src/engine/avora/booking-events/booking-event.util';
 import { BookingEventsSettings } from 'src/engine/avora/booking-events/booking-events.controller';
 import {
-  parseStageMarker,
+  newestStageMarker,
+  STAGE_REPAIR_NOTE_TITLE,
   type StageMarker,
   stageSetLine,
 } from 'src/engine/avora/booking-events/booking-stage-marker.util';
@@ -25,13 +26,12 @@ import { findFlatEntityByUniversalIdentifier } from 'src/engine/metadata-modules
 import { type FlatFieldMetadata } from 'src/engine/metadata-modules/flat-field-metadata/types/flat-field-metadata.type';
 import { isFlatFieldMetadataOfType } from 'src/engine/metadata-modules/flat-field-metadata/utils/is-flat-field-metadata-of-type.util';
 import { buildSystemAuthContext } from 'src/engine/twenty-orm/utils/build-system-auth-context.util';
+import { type WorkspaceRepository } from 'src/engine/twenty-orm/repository/workspace-repository';
 import { WorkspaceOrmManager } from 'src/engine/twenty-orm/workspace-orm.manager';
 import { WorkspaceCacheService } from 'src/engine/workspace-cache/services/workspace-cache.service';
 import { NoteTargetWorkspaceEntity } from 'src/modules/note/standard-objects/note-target.workspace-entity';
 import { NoteWorkspaceEntity } from 'src/modules/note/standard-objects/note.workspace-entity';
 import { OpportunityWorkspaceEntity } from 'src/modules/opportunity/standard-objects/opportunity.workspace-entity';
-
-export const STAGE_REPAIR_NOTE_TITLE = 'Stage set from booking';
 
 const REPAIR_BATCH_SIZE = 50;
 
@@ -39,6 +39,12 @@ const BOOKING_STAGE_VALUES: ReadonlySet<string> = new Set(
   BOOKING_PIPELINE_STAGES.map(({ value }) => value),
 );
 
+type StoredNote = {
+  id: string;
+  title?: string | null;
+  bodyV2?: { markdown?: unknown } | null;
+  createdBy?: { source?: unknown; name?: unknown } | null;
+};
 type MarkedNote = { id: string; marker: StageMarker; isByBooking: boolean };
 
 export type StageRepairResult = {
@@ -204,11 +210,12 @@ export class BookingPipelineService {
             continue;
           }
 
-          const stageAfterRefusal =
-            marker.kind === 'not_available' ? marker.keptStage : defaultStage;
+          const isWhereBookingLeftIt =
+            stage === marker.keptStage ||
+            (marker.kind === 'plain' && stage === defaultStage);
 
           if (
-            stage === stageAfterRefusal &&
+            isWhereBookingLeftIt &&
             (await this.repairOne(id, stage, marker.stage, note.id))
           ) {
             result.repaired += 1;
@@ -224,44 +231,53 @@ export class BookingPipelineService {
 
   private async newestMarkedNotes(
     opportunityIds: string[],
+    noteTargetRepository: Pick<
+      WorkspaceRepository<NoteTargetWorkspaceEntity>,
+      'find'
+    > = this.workspaceOrmManager.getRepository(NoteTargetWorkspaceEntity, {
+      shouldBypassPermissionChecks: true,
+    }),
   ): Promise<Map<string, MarkedNote>> {
-    const targets = await this.workspaceOrmManager
-      .getRepository(NoteTargetWorkspaceEntity, {
-        shouldBypassPermissionChecks: true,
-      })
-      .find({
-        where: { targetOpportunityId: In(opportunityIds) },
-        relations: ['note'],
-        order: { createdAt: 'DESC' },
-      });
-    const newest = new Map<string, MarkedNote>();
+    const targets = await noteTargetRepository.find({
+      where: { targetOpportunityId: In(opportunityIds) },
+      relations: ['note'],
+      order: { createdAt: 'DESC' },
+    });
+    const notesByOpportunity = new Map<string, StoredNote[]>();
 
     for (const target of targets) {
       const { targetOpportunityId, note } = target as {
         targetOpportunityId?: string | null;
-        note?: {
-          id: string;
-          bodyV2?: { markdown?: unknown } | null;
-          createdBy?: { source?: unknown; name?: unknown } | null;
-        } | null;
+        note?: StoredNote | null;
       };
-      const marker = parseStageMarker(note?.bodyV2?.markdown);
 
-      if (
-        !isDefined(targetOpportunityId) ||
-        !isDefined(note) ||
-        !isDefined(marker) ||
-        newest.has(targetOpportunityId)
-      ) {
+      if (isDefined(targetOpportunityId) && isDefined(note)) {
+        const notes = notesByOpportunity.get(targetOpportunityId) ?? [];
+
+        notes.push(note);
+        notesByOpportunity.set(targetOpportunityId, notes);
+      }
+    }
+
+    const newest = new Map<string, MarkedNote>();
+
+    for (const [opportunityId, notes] of notesByOpportunity) {
+      const found = newestStageMarker(
+        notes.map(({ title, bodyV2 }) => ({ title, markdown: bodyV2?.markdown })),
+      );
+
+      if (!isDefined(found)) {
         continue;
       }
 
-      newest.set(targetOpportunityId, {
-        id: note.id,
-        marker,
+      const { id, createdBy } = notes[found.index];
+
+      newest.set(opportunityId, {
+        id,
+        marker: found.marker,
         isByBooking:
-          note.createdBy?.source === CREATED_BY.source &&
-          note.createdBy?.name === CREATED_BY.name,
+          createdBy?.source === CREATED_BY.source &&
+          createdBy?.name === CREATED_BY.name,
       });
     }
 
@@ -274,45 +290,59 @@ export class BookingPipelineService {
     stage: string,
     markedNoteId: string,
   ): Promise<boolean> {
-    // Only while it is still in the stage that was read: a person may be
-    // moving it right now.
-    const { affected } = await this.workspaceOrmManager
-      .getRepository(OpportunityWorkspaceEntity, {
-        shouldBypassPermissionChecks: true,
-      })
-      .update({ id: opportunityId, stage: currentStage }, { stage });
+    return this.workspaceOrmManager.runInWorkspaceTransaction(
+      async (transactionScope) => {
+        const permissions = { shouldBypassPermissionChecks: true } as const;
+        const noteTargetRepository =
+          transactionScope.getRepository<NoteTargetWorkspaceEntity>(
+            'noteTarget',
+            permissions,
+          );
+        // An event may have been written since the batch was read: its note
+        // then says what the stage should be, not the one read before.
+        const newest = (
+          await this.newestMarkedNotes([opportunityId], noteTargetRepository)
+        ).get(opportunityId);
 
-    if (affected === 0) {
-      return false;
-    }
+        if (newest?.id !== markedNoteId) {
+          return false;
+        }
 
-    const noteId = stableId(`${markedNoteId}#stage-repair`);
+        // Only while it is still in the stage that was read: a person may be
+        // moving it right now.
+        const { affected } = await transactionScope
+          .getRepository<OpportunityWorkspaceEntity>('opportunity', permissions)
+          .update({ id: opportunityId, stage: currentStage }, { stage });
 
-    await this.workspaceOrmManager
-      .getRepository(NoteWorkspaceEntity, { shouldBypassPermissionChecks: true })
-      .insert(
-        {
-          id: noteId,
-          title: STAGE_REPAIR_NOTE_TITLE,
-          bodyV2: { blocknote: null, markdown: stageSetLine(stage) },
-          position: 0,
-          createdBy: CREATED_BY,
-        },
-        { onConflictDoNothing: true },
-      );
-    await this.workspaceOrmManager
-      .getRepository(NoteTargetWorkspaceEntity, {
-        shouldBypassPermissionChecks: true,
-      })
-      .insert(
-        {
-          id: stableId(`${noteId}#target`),
-          noteId,
-          targetOpportunityId: opportunityId,
-        },
-        { onConflictDoNothing: true },
-      );
+        if (affected === 0) {
+          return false;
+        }
 
-    return true;
+        const noteId = stableId(`${markedNoteId}#stage-repair`);
+
+        await transactionScope
+          .getRepository<NoteWorkspaceEntity>('note', permissions)
+          .insert(
+            {
+              id: noteId,
+              title: STAGE_REPAIR_NOTE_TITLE,
+              bodyV2: { blocknote: null, markdown: stageSetLine(stage) },
+              position: 0,
+              createdBy: CREATED_BY,
+            },
+            { onConflictDoNothing: true },
+          );
+        await noteTargetRepository.insert(
+          {
+            id: stableId(`${noteId}#target`),
+            noteId,
+            targetOpportunityId: opportunityId,
+          },
+          { onConflictDoNothing: true },
+        );
+
+        return true;
+      },
+    );
   }
 }

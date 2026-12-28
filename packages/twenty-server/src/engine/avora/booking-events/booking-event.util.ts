@@ -376,9 +376,22 @@ export const BUSINESS_REQUEST_CLOSED_STAGE = 'LOST';
 export const BUSINESS_REQUEST_TASK_TITLE =
   'Contact business customer / arrange inspection';
 
-// The stage a lead derives: an open lead is a quote sent, as before; a
-// converted one leaves the stage to its booking's events.
-export const LEAD_OPEN_STAGE = 'QUOTE_SENT';
+// The stage an open lead derives: its customer has seen the price in the
+// agreement and has neither saved the quote nor booked. A converted lead
+// leaves the stage to its booking's events; a saved quote is a reserved
+// booking.
+export const LEAD_OPEN_STAGE = 'PRICE_SEEN';
+// The stage of a lead whose quote was saved, the same as a reserved booking's.
+export const LEAD_QUOTE_SAVED_STAGE = 'QUOTE_SENT';
+// What an open lead derived before PRICE_SEEN existed.
+export const LEGACY_LEAD_OPEN_STAGE = 'QUOTE_SENT';
+
+// A step between seeing the price and saving the quote. It does not override
+// a stage a person chose, as it did not while the two shared one stage.
+export const isQuoteStep = (from: string, to: string): boolean =>
+  from !== to &&
+  [LEAD_OPEN_STAGE, LEAD_QUOTE_SAVED_STAGE].includes(from) &&
+  [LEAD_OPEN_STAGE, LEAD_QUOTE_SAVED_STAGE].includes(to);
 
 // Stage values of the business-to-consumer pipeline, from the booking's
 // status as the booking service reports it when the event is processed, not
@@ -400,6 +413,7 @@ const STAGE_FOR_STATUS: Record<string, string> = {
 // The stages above that the standard pipeline does not have. A workspace
 // whose tenant has a booking service gets them when it is provisioned.
 export const BOOKING_PIPELINE_STAGES = [
+  { value: 'PRICE_SEEN', label: 'Price seen', color: 'sky' },
   { value: 'QUOTE_SENT', label: 'Quote sent', color: 'blue' },
   { value: 'MANUAL_REVIEW', label: 'Manual review', color: 'orange' },
   { value: 'FOLLOW_UP', label: 'Follow up', color: 'pink' },

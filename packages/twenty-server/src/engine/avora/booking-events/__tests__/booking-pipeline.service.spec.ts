@@ -25,6 +25,7 @@ type Option = {
 type StoredNote = {
   id: string;
   opportunityId: string;
+  title?: string;
   markdown: string;
   createdBy: { source: string; name: string };
 };
@@ -48,13 +49,14 @@ const setUp = ({
   options?: Option[];
   hasBookingService?: boolean;
   opportunities?: Record<string, string>;
-  notes?: { opportunityId: string; markdown: string; byPerson?: boolean }[];
+  notes?: { opportunityId: string; title?: string; markdown: string; byPerson?: boolean }[];
 } = {}) => {
   const workspace = { options };
   const stages = new Map(Object.entries(opportunities));
   const storedNotes: StoredNote[] = notes.map((note, index) => ({
     id: `note-${index}`,
     opportunityId: note.opportunityId,
+    title: note.title,
     markdown: note.markdown,
     createdBy: note.byPerson
       ? { source: 'MANUAL', name: 'A Person' }
@@ -62,6 +64,7 @@ const setUp = ({
   }));
   const pendingNotes = new Map<string, Omit<StoredNote, 'opportunityId'>>();
 
+  const beforeTransaction = jest.fn();
   const updateOneField = jest.fn(
     async ({ updateFieldInput }: { updateFieldInput: { options: Option[] } }) => {
       workspace.options = updateFieldInput.options;
@@ -93,11 +96,13 @@ const setUp = ({
         insert: jest.fn(
           async (note: {
             id: string;
+            title: string;
             bodyV2: { markdown: string };
             createdBy: { source: string; name: string };
           }) => {
             pendingNotes.set(note.id, {
               id: note.id,
+              title: note.title,
               markdown: note.bodyV2.markdown,
               createdBy: note.createdBy,
             });
@@ -113,6 +118,7 @@ const setUp = ({
             targetOpportunityId: note.opportunityId,
             note: {
               id: note.id,
+              title: note.title,
               bodyV2: { markdown: note.markdown },
               createdBy: note.createdBy,
             },
@@ -159,6 +165,32 @@ const setUp = ({
     {
       executeInWorkspaceContext: (work: () => unknown) => work(),
       getRepository: (entity: unknown) => repositories.get(entity),
+      // All or nothing, as the database does it.
+      runInWorkspaceTransaction: async (
+        work: (scope: { getRepository: (name: string) => unknown }) => unknown,
+      ) => {
+        beforeTransaction();
+        const stagesBefore = [...stages];
+        const notesBefore = [...storedNotes];
+
+        try {
+          return await work({
+            getRepository: (name) =>
+              repositories.get(
+                {
+                  opportunity: OpportunityWorkspaceEntity,
+                  note: NoteWorkspaceEntity,
+                  noteTarget: NoteTargetWorkspaceEntity,
+                }[name],
+              ),
+          });
+        } catch (error) {
+          stages.clear();
+          stagesBefore.forEach(([id, stage]) => stages.set(id, stage));
+          storedNotes.splice(0, storedNotes.length, ...notesBefore);
+          throw error;
+        }
+      },
     } as never,
     { linkCompaniesOfBusinessRequests: jest.fn().mockResolvedValue(0) } as never,
   );
@@ -174,6 +206,8 @@ const setUp = ({
     workspace,
     stages,
     storedNotes,
+    beforeTransaction,
+    insertNote: (repositories.get(NoteWorkspaceEntity) as { insert: jest.Mock }).insert,
   };
 };
 
@@ -198,9 +232,10 @@ describe('BookingPipelineService stages', () => {
     expect(
       workspace.options.slice(4).map(({ value, position }) => [value, position]),
     ).toEqual([
-      ['QUOTE_SENT', 8],
-      ['MANUAL_REVIEW', 9],
-      ['FOLLOW_UP', 10],
+      ['PRICE_SEEN', 8],
+      ['QUOTE_SENT', 9],
+      ['MANUAL_REVIEW', 10],
+      ['FOLLOW_UP', 11],
     ]);
   });
 
@@ -313,5 +348,104 @@ describe('BookingPipelineService repair', () => {
     await ensure();
 
     expect(storedNotes).toHaveLength(1);
+  });
+});
+
+describe('BookingPipelineService and leads written in the quote stage', () => {
+  const opened = 'Agreement opened';
+  const quoteSet = stageSetLine('QUOTE_SENT');
+
+  it('gives an open lead its own stage, once, also one repaired before', async () => {
+    const { ensure, stages, storedNotes } = setUp({
+      opportunities: { lead: 'QUOTE_SENT', repaired: 'QUOTE_SENT' },
+      notes: [
+        { opportunityId: 'lead', title: opened, markdown: quoteSet },
+        { opportunityId: 'repaired', title: opened, markdown: 'Booking stage: QUOTE_SENT' },
+        { opportunityId: 'repaired', title: 'Stage set from booking', markdown: quoteSet },
+      ],
+    });
+
+    await ensure();
+    expect(Object.fromEntries(stages)).toEqual({ lead: 'PRICE_SEEN', repaired: 'PRICE_SEEN' });
+
+    // A person moves one back: a later run leaves it there.
+    stages.set('lead', 'QUOTE_SENT');
+    await ensure();
+    expect(stages.get('lead')).toBe('QUOTE_SENT');
+    expect(storedNotes).toHaveLength(5);
+  });
+
+  it('leaves saved quotes and stages people set', async () => {
+    const opportunities = {
+      saved: 'QUOTE_SENT',
+      savedAndRepaired: 'QUOTE_SENT',
+      movedByPerson: 'MEETING',
+      keptByNote: 'QUOTE_SENT',
+    };
+    const { ensure, stages, opportunityRepository } = setUp({
+      opportunities,
+      notes: [
+        { opportunityId: 'saved', title: opened, markdown: quoteSet },
+        { opportunityId: 'saved', title: 'Booking saved for later', markdown: quoteSet },
+        { opportunityId: 'savedAndRepaired', title: opened, markdown: 'Booking stage: QUOTE_SENT' },
+        { opportunityId: 'savedAndRepaired', title: 'Booking saved for later', markdown: 'Booking stage: QUOTE_SENT' },
+        { opportunityId: 'savedAndRepaired', title: 'Stage set from booking', markdown: quoteSet },
+        { opportunityId: 'movedByPerson', title: opened, markdown: quoteSet },
+        { opportunityId: 'keptByNote', title: opened, markdown: quoteSet },
+        { opportunityId: 'keptByNote', title: 'Keep', markdown: 'Booking stage: QUOTE_SENT', byPerson: true },
+      ],
+    });
+
+    await ensure();
+
+    expect(opportunityRepository.update).not.toHaveBeenCalled();
+    expect(Object.fromEntries(stages)).toEqual(opportunities);
+  });
+
+  it('leaves a lead whose quote is saved while the batch is being repaired', async () => {
+    const { ensure, stages, storedNotes, beforeTransaction } = setUp({
+      opportunities: { lead: 'QUOTE_SENT' },
+      notes: [{ opportunityId: 'lead', title: opened, markdown: quoteSet }],
+    });
+
+    beforeTransaction.mockImplementationOnce(() => {
+      storedNotes.push({
+        id: 'saved-meanwhile',
+        opportunityId: 'lead',
+        title: 'Booking saved for later',
+        markdown: quoteSet,
+        createdBy: { source: CREATED_BY.source, name: CREATED_BY.name },
+      });
+    });
+    await ensure();
+
+    expect(stages.get('lead')).toBe('QUOTE_SENT');
+    expect(storedNotes).toHaveLength(2);
+  });
+
+  it('keeps the stage when its note cannot be written, and repairs it the next time', async () => {
+    const { ensure, stages, storedNotes, insertNote } = setUp({
+      opportunities: { lead: 'QUOTE_SENT' },
+      notes: [{ opportunityId: 'lead', title: opened, markdown: quoteSet }],
+    });
+
+    insertNote.mockRejectedValueOnce(new Error('connection lost'));
+    await expect(ensure()).rejects.toThrow('connection lost');
+    expect(stages.get('lead')).toBe('QUOTE_SENT');
+
+    await ensure();
+    expect(stages.get('lead')).toBe('PRICE_SEEN');
+    expect(storedNotes).toHaveLength(2);
+  });
+
+  it('repairs a lead with a plain marker from the stage a new record gets', async () => {
+    const { ensure, stages } = setUp({
+      opportunities: { lead: 'NEW' },
+      notes: [{ opportunityId: 'lead', title: opened, markdown: 'Booking stage: QUOTE_SENT' }],
+    });
+
+    await ensure();
+
+    expect(stages.get('lead')).toBe('PRICE_SEEN');
   });
 });

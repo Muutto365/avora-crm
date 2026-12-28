@@ -53,6 +53,7 @@ const leadView = (lead = leadReference(TENANT_A)): LeadView => ({
   size: null,
   has_additional_details: null,
   open_count: 1,
+  marketing_consent: null,
   kind: 'agreement',
   company: null,
   price_range: null,

@@ -60,6 +60,7 @@ const makeLeadView = (overrides: Partial<LeadView> = {}): LeadView => ({
   size: '2 rooms · 48 m²',
   has_additional_details: true,
   open_count: 2,
+  marketing_consent: 'not_asked',
   kind: 'agreement',
   company: null,
   price_range: null,
@@ -159,11 +160,11 @@ const setUp = () => {
   // Notes in memory too, newest first, as the writer reads them back.
   const notes = fakeRepository();
   const noteTargets = fakeRepository();
-  const noteBodies = new Map<string, string>();
+  const storedNotes = new Map<string, { title: string; bodyV2: { markdown: string } }>();
   const targets: { noteId: string }[] = [];
 
-  notes.insert.mockImplementation(async (note: { id: string; bodyV2: { markdown: string } }) => {
-    noteBodies.set(note.id, note.bodyV2.markdown);
+  notes.insert.mockImplementation(async (note: { id: string; title: string; bodyV2: { markdown: string } }) => {
+    storedNotes.set(note.id, { title: note.title, bodyV2: note.bodyV2 });
 
     return { raw: [] };
   });
@@ -173,7 +174,7 @@ const setUp = () => {
     return { raw: [] };
   });
   noteTargets.find.mockImplementation(async () =>
-    targets.map((target) => ({ note: { bodyV2: { markdown: noteBodies.get(target.noteId) } } })),
+    targets.map((target) => ({ note: storedNotes.get(target.noteId) })),
   );
 
   // Tasks by id, refusing a second insert of an id as the database's
@@ -521,14 +522,14 @@ describe('BookingCrmWriterService', () => {
 });
 
 describe('BookingCrmWriterService and leads', () => {
-  it('makes an open lead an opportunity in the quote stage, with its contact and a note', async () => {
+  it('makes an open lead an opportunity in the price seen stage, with its contact and a note', async () => {
     const { writer, repository, records } = setUp();
 
     const result = await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
 
     expect(result).toMatchObject({ opportunityId: LEAD_OPPORTUNITY_ID, created: true, stageApplied: true });
     expect(records.get(LEAD_OPPORTUNITY_ID)).toMatchObject({
-      stage: 'QUOTE_SENT',
+      stage: 'PRICE_SEEN',
       name: 'Moving – 2027-03-01 – Testi Asiakas',
       amount: { amountMicros: 420_500_000, currencyCode: 'EUR' },
     });
@@ -538,6 +539,111 @@ describe('BookingCrmWriterService and leads', () => {
 
     expect(note.title).toBe('Agreement opened');
     expect(note.bodyV2.markdown).toContain(`Lead: ${LEAD_REFERENCE}`);
+    expect(note.bodyV2.markdown).toContain('Marketing consent: not asked');
+  });
+
+  it('says nothing of marketing consent when the booking service does not', async () => {
+    const { writer, repository } = setUp();
+
+    await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView({ marketing_consent: null }));
+
+    expect(repository(NoteWorkspaceEntity).insert.mock.calls[0][0].bodyV2.markdown).not.toContain(
+      'Marketing consent',
+    );
+  });
+
+  it('moves the lead on when its customer saves the quote', async () => {
+    const { writer, records } = setUp();
+
+    await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+    await writer.write(
+      WORKSPACE_ID,
+      bookingEvent('reserved'),
+      makeView({ status: 'reserved', lead: LEAD_REFERENCE }),
+    );
+
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('QUOTE_SENT');
+  });
+
+  it.each(['MEETING', 'PROPOSAL'])(
+    'keeps %s, set by a person, when the customer saves the quote',
+    async (stage) => {
+      const { writer, records } = setUp();
+
+      await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+      records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), stage } as never);
+
+      const saved = makeView({ status: 'reserved', lead: LEAD_REFERENCE });
+
+      await writer.write(WORKSPACE_ID, bookingEvent('reserved'), saved);
+      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe(stage);
+
+      // A real change of the booking still moves it.
+      await writer.write(
+        WORKSPACE_ID,
+        { ...bookingEvent('confirmed'), id: '0c7e5a11-2222-4333-8444-555566667777' },
+        { ...saved, status: 'confirmed' },
+      );
+      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('CUSTOMER');
+    },
+  );
+
+  it('puts a saved quote without a booking in the quote stage', async () => {
+    const { writer, records } = setUp();
+
+    await writer.writeLead(WORKSPACE_ID, leadEvent('quote_saved'), makeLeadView());
+
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('QUOTE_SENT');
+  });
+
+  describe('when the lead was written before it had a stage of its own', () => {
+    const writtenBefore = async (stage: string) => {
+      const context = setUp();
+
+      context.records.set(LEAD_OPPORTUNITY_ID, { id: LEAD_OPPORTUNITY_ID, deletedAt: null, stage });
+      await context.repository(NoteWorkspaceEntity).insert({
+        id: 'earlier',
+        title: 'Agreement opened',
+        bodyV2: { markdown: 'Booking stage set: QUOTE_SENT' },
+      });
+      await context.repository(NoteTargetWorkspaceEntity).insert({ noteId: 'earlier' });
+
+      return context;
+    };
+
+    it('the next open moves it', async () => {
+      const { writer, records } = await writtenBefore('QUOTE_SENT');
+
+      await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+
+      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('PRICE_SEEN');
+    });
+
+    it.each([
+      ['QUOTE_SENT', 'QUOTE_SENT'],
+      ['MEETING', 'MEETING'],
+    ])('a saved quote leaves %s', async (stage, expected) => {
+      const { writer, records, repository } = await writtenBefore(stage);
+
+      await writer.write(
+        WORKSPACE_ID,
+        bookingEvent('reserved'),
+        makeView({ status: 'reserved', lead: LEAD_REFERENCE }),
+      );
+
+      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe(expected);
+      expect(
+        repository(NoteWorkspaceEntity).insert.mock.lastCall?.[0].bodyV2.markdown,
+      ).toContain('Booking stage set: QUOTE_SENT');
+    });
+
+    it("the next open keeps a person's stage", async () => {
+      const { writer, records } = await writtenBefore('MEETING');
+
+      await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+
+      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('MEETING');
+    });
   });
 
   it('writes the booking a lead converted to on the lead\'s opportunity, never a second one', async () => {
@@ -616,7 +722,7 @@ describe('BookingCrmWriterService and leads', () => {
     expect(result.opportunityId).toBe(OPPORTUNITY_ID);
   });
 
-  it('puts a reopened lead back in the quote stage after its booking was cancelled', async () => {
+  it('puts a reopened lead back in the price seen stage after its booking was cancelled', async () => {
     const { writer, records } = setUp();
 
     await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
@@ -632,7 +738,7 @@ describe('BookingCrmWriterService and leads', () => {
       leadEvent('agreement_opened', '0193a5b2-0000-7000-8000-000000000013'),
       makeLeadView({ status: 'open' }),
     );
-    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('QUOTE_SENT');
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('PRICE_SEEN');
   });
 
   it('never links a booking to a lead named only by the event, not by the view', async () => {
@@ -654,7 +760,7 @@ describe('BookingCrmWriterService and leads', () => {
     );
 
     expect(result.opportunityId).toBe(OPPORTUNITY_ID);
-    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('QUOTE_SENT');
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('PRICE_SEEN');
   });
 
   it('falls back to the booking\'s own opportunity when its lead\'s was trashed', async () => {
