@@ -741,6 +741,64 @@ describe('BookingCrmWriterService and leads', () => {
     expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('PRICE_SEEN');
   });
 
+  describe('that a person closes', () => {
+    const closedId = '0193a5b2-0000-7000-8000-000000000014';
+    const reopenedId = '0193a5b2-0000-7000-8000-000000000015';
+    const closed = async (stage: string) => {
+      const context = setUp();
+
+      await context.writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+      context.records.set(LEAD_OPPORTUNITY_ID, {
+        ...context.records.get(LEAD_OPPORTUNITY_ID),
+        stage,
+      });
+      await context.writer.writeLead(
+        WORKSPACE_ID,
+        leadEvent('closed', closedId),
+        makeLeadView({ status: 'closed' }),
+      );
+
+      return context;
+    };
+
+    it.each(['PRICE_SEEN', 'MEETING'])('is lost, from %s', async (stage) => {
+      const { records, repository } = await closed(stage);
+
+      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('LOST');
+      expect(repository(NoteWorkspaceEntity).insert.mock.lastCall?.[0].title).toBe('Lead closed');
+    });
+
+    it('is in the price seen stage again when reopened', async () => {
+      const { writer, records } = await closed('PRICE_SEEN');
+
+      await writer.writeLead(WORKSPACE_ID, leadEvent('reopened', reopenedId), makeLeadView());
+
+      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('PRICE_SEEN');
+    });
+
+    it('keeps a stage a person chose after closing it when reopened', async () => {
+      const { writer, records } = await closed('PRICE_SEEN');
+
+      records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), stage: 'MEETING' });
+      await writer.writeLead(WORKSPACE_ID, leadEvent('reopened', reopenedId), makeLeadView());
+
+      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('MEETING');
+    });
+
+    it('follows the view, not the name of a late event', async () => {
+      const { writer, records } = await closed('PRICE_SEEN');
+
+      await writer.writeLead(WORKSPACE_ID, leadEvent('reopened', reopenedId), makeLeadView());
+      await writer.writeLead(
+        WORKSPACE_ID,
+        leadEvent('closed', '0193a5b2-0000-7000-8000-000000000016'),
+        makeLeadView(),
+      );
+
+      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('PRICE_SEEN');
+    });
+  });
+
   it('never links a booking to a lead named only by the event, not by the view', async () => {
     const { writer, records } = setUp();
 
@@ -858,6 +916,26 @@ describe('BookingCrmWriterService and business removal requests', () => {
       inspection: { date: '2027-01-12', window: 'aamupaiva' },
       ...overrides,
     });
+
+  it('is lost when a person closes it, and waits for a call again when reopened', async () => {
+    const { writer, records } = setUp();
+    const named = (name: LeadEvent['name'], id: string) => ({ ...b2bEvent(id), name });
+
+    await writer.writeLead(WORKSPACE_ID, b2bEvent(), b2bView());
+    await writer.writeLead(
+      WORKSPACE_ID,
+      named('closed', '0193a5b2-0000-7000-8000-000000000031'),
+      b2bView({ status: 'closed' }),
+    );
+    expect(records.get(B2B_OPPORTUNITY_ID)?.stage).toBe('LOST');
+
+    await writer.writeLead(
+      WORKSPACE_ID,
+      named('reopened', '0193a5b2-0000-7000-8000-000000000032'),
+      b2bView(),
+    );
+    expect(records.get(B2B_OPPORTUNITY_ID)?.stage).toBe('FOLLOW_UP');
+  });
 
   it('makes the request an opportunity named by the company, waiting for a call, with one follow-up task', async () => {
     const { writer, records, taskRecords, repository } = setUp();
