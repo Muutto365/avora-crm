@@ -90,6 +90,10 @@ its contact and timeline notes for each booking
   customer reopens the agreement, and its next event moves the opportunity
   from the stage the dead booking left (FOLLOW_UP or LOST) back to
   PRICE_SEEN, even if a person had kept it there on purpose.
+- **Closed leads.** A lead event of type `closed` moves the opportunity to
+  `LOST` when the view reports the lead closed. After `reopened` it returns
+  to its open stage, only if it still stands where the closing left it. Either
+  event for a lead that has no view is acknowledged and dropped.
 - **What a trashed lead opportunity loses.** A booking whose lead's
   opportunity is in the trash gets its own opportunity: the lead's history
   stays in the trashed record and is not carried over, and restoring the

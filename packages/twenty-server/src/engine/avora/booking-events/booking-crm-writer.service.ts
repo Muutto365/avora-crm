@@ -359,6 +359,8 @@ type OpportunityWrite = {
   company?: LeadView['company'];
   // undefined: this event leaves the stage alone.
   stage: string | undefined;
+  // The stage is set only where booking's last one still stands.
+  keepsStageOfPerson?: boolean;
   noteId: string;
   noteTitle: string;
   noteBody: (stageLine: string | undefined) => string;
@@ -493,6 +495,7 @@ export class BookingCrmWriterService {
       // Whatever the event: the company belongs to the request.
       ...(view.kind === 'b2b_request' ? { company: view.company } : {}),
       stage: leadStage(view, event.name),
+      keepsStageOfPerson: event.name === 'reopened',
       noteId: stableId(`${event.lead.reference}#${event.id}`),
       noteTitle: NOTE_TITLE_FOR_LEAD_EVENT[event.name],
       noteBody: (stageLine) => leadNoteBody(event, view, stageLine),
@@ -602,7 +605,7 @@ export class BookingCrmWriterService {
       // the opportunity since, and only a real status change moves it again.
       // Unless last time the workspace could not take it and nobody has moved
       // the opportunity from where it stayed: then it is still owed. A quote
-      // step moves it only from where booking left it.
+      // step and a reopened lead move it only from where booking left it.
       const previous = isDefined(stage)
         ? await this.previousBookingStage(opportunityId)
         : undefined;
@@ -612,7 +615,8 @@ export class BookingCrmWriterService {
         previous.keptStage !== existing.stage &&
         (previous.stage === stage ||
           (previous.stage !== existing.stage &&
-            isQuoteStep(previous.stage, stage)));
+            (write.keepsStageOfPerson === true ||
+              isQuoteStep(previous.stage, stage))));
       const stageToWrite =
         isDefined(stage) && !isAlreadyHandled && existing.stage !== stage
           ? stage
