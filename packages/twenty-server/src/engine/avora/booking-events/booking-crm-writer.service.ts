@@ -11,6 +11,7 @@ import {
   BUSINESS_REQUEST_CLOSED_STAGE,
   BUSINESS_REQUEST_OPEN_STAGE,
   BUSINESS_REQUEST_TASK_TITLE,
+  isQuoteStep,
   LEAD_OPEN_STAGE,
   LEAD_QUOTE_SAVED_STAGE,
   type LeadEvent,
@@ -601,17 +602,18 @@ export class BookingCrmWriterService {
       // The same stage as booking derived last time: a person may have moved
       // the opportunity since, and only a real status change moves it again.
       // Unless last time the workspace could not take it and nobody has moved
-      // the opportunity from where it stayed: then it is still owed.
+      // the opportunity from where it stayed: then it is still owed. A quote
+      // step moves it only from where booking left it.
       const previous = isDefined(stage)
         ? await this.previousBookingStage(opportunityId)
         : undefined;
       const isAlreadyHandled =
+        isDefined(stage) &&
         isDefined(previous) &&
-        previous.stage === stage &&
-        !(
-          previous.kind === 'not_available' &&
-          previous.keptStage === existing.stage
-        );
+        previous.keptStage !== existing.stage &&
+        (previous.stage === stage ||
+          (previous.stage !== existing.stage &&
+            isQuoteStep(previous.stage, stage)));
       const stageToWrite =
         isDefined(stage) && !isAlreadyHandled && existing.stage !== stage
           ? stage

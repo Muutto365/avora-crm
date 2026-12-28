@@ -386,6 +386,13 @@ export const LEAD_QUOTE_SAVED_STAGE = 'QUOTE_SENT';
 // What an open lead derived before PRICE_SEEN existed.
 export const LEGACY_LEAD_OPEN_STAGE = 'QUOTE_SENT';
 
+// A step between seeing the price and saving the quote. It does not override
+// a stage a person chose, as it did not while the two shared one stage.
+export const isQuoteStep = (from: string, to: string): boolean =>
+  from !== to &&
+  [LEAD_OPEN_STAGE, LEAD_QUOTE_SAVED_STAGE].includes(from) &&
+  [LEAD_OPEN_STAGE, LEAD_QUOTE_SAVED_STAGE].includes(to);
+
 // Stage values of the business-to-consumer pipeline, from the booking's
 // status as the booking service reports it when the event is processed, not
 // from the event's name: a late or repeated event then cannot move the

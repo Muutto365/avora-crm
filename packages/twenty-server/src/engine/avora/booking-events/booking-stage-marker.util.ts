@@ -71,8 +71,9 @@ type StageNote = { title?: string | null; markdown?: unknown };
 // index of the note that carries it.
 //
 // An open lead used to share its stage with a saved quote. Such a marker is
-// read as the lead's own stage, not available then, so the rules for a stage
-// still owed apply: the opportunity moves only if nobody has moved it since.
+// read as the lead's own stage, still owed and kept in the shared one, so the
+// opportunity moves only if nobody has moved it since. A plain marker stays
+// plain: its stage may never have been applied at all.
 // A repair's note does not say what it repaired; the marked note before it does.
 export const newestStageMarker = (
   notes: StageNote[],
@@ -100,7 +101,7 @@ export const newestStageMarker = (
 
   return {
     marker: {
-      kind: 'not_available',
+      kind: marker.kind === 'plain' ? 'plain' : 'not_available',
       stage: LEAD_OPEN_STAGE,
       keptStage:
         marker.kind === 'not_available' ? marker.keptStage : LEGACY_LEAD_OPEN_STAGE,

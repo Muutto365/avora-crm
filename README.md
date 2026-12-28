@@ -46,7 +46,8 @@ its contact and timeline notes for each booking
   that nobody has moved since, and moves open leads written in `QUOTE_SENT`,
   before `PRICE_SEEN` existed, to `PRICE_SEEN` on the same terms. Both run on
   every provisioning call and change nothing when there is nothing to do; an
-  option a person removed comes back.
+  option a person removed comes back. A step between `PRICE_SEEN` and
+  `QUOTE_SENT` never overrides a stage a person chose.
 - **Leads.** With `AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX` set and a tenant's
   `lead_view_url` configured, a lead event (a customer who opened or saved an
   agreement before booking) becomes an opportunity in the `PRICE_SEEN` stage
