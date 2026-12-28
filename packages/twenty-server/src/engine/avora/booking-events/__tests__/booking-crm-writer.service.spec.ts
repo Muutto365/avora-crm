@@ -565,6 +565,29 @@ describe('BookingCrmWriterService and leads', () => {
     expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('QUOTE_SENT');
   });
 
+  it.each(['MEETING', 'PROPOSAL'])(
+    'keeps %s, set by a person, when the customer saves the quote',
+    async (stage) => {
+      const { writer, records } = setUp();
+
+      await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+      records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), stage } as never);
+
+      const saved = makeView({ status: 'reserved', lead: LEAD_REFERENCE });
+
+      await writer.write(WORKSPACE_ID, bookingEvent('reserved'), saved);
+      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe(stage);
+
+      // A real change of the booking still moves it.
+      await writer.write(
+        WORKSPACE_ID,
+        { ...bookingEvent('confirmed'), id: '0c7e5a11-2222-4333-8444-555566667777' },
+        { ...saved, status: 'confirmed' },
+      );
+      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('CUSTOMER');
+    },
+  );
+
   it('puts a saved quote without a booking in the quote stage', async () => {
     const { writer, records } = setUp();
 
@@ -594,6 +617,24 @@ describe('BookingCrmWriterService and leads', () => {
       await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
 
       expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('PRICE_SEEN');
+    });
+
+    it.each([
+      ['QUOTE_SENT', 'QUOTE_SENT'],
+      ['MEETING', 'MEETING'],
+    ])('a saved quote leaves %s', async (stage, expected) => {
+      const { writer, records, repository } = await writtenBefore(stage);
+
+      await writer.write(
+        WORKSPACE_ID,
+        bookingEvent('reserved'),
+        makeView({ status: 'reserved', lead: LEAD_REFERENCE }),
+      );
+
+      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe(expected);
+      expect(
+        repository(NoteWorkspaceEntity).insert.mock.lastCall?.[0].bodyV2.markdown,
+      ).toContain('Booking stage set: QUOTE_SENT');
     });
 
     it("the next open keeps a person's stage", async () => {

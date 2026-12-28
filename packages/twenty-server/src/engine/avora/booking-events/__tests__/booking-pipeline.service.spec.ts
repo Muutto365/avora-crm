@@ -64,6 +64,7 @@ const setUp = ({
   }));
   const pendingNotes = new Map<string, Omit<StoredNote, 'opportunityId'>>();
 
+  const beforeTransaction = jest.fn();
   const updateOneField = jest.fn(
     async ({ updateFieldInput }: { updateFieldInput: { options: Option[] } }) => {
       workspace.options = updateFieldInput.options;
@@ -164,6 +165,32 @@ const setUp = ({
     {
       executeInWorkspaceContext: (work: () => unknown) => work(),
       getRepository: (entity: unknown) => repositories.get(entity),
+      // All or nothing, as the database does it.
+      runInWorkspaceTransaction: async (
+        work: (scope: { getRepository: (name: string) => unknown }) => unknown,
+      ) => {
+        beforeTransaction();
+        const stagesBefore = [...stages];
+        const notesBefore = [...storedNotes];
+
+        try {
+          return await work({
+            getRepository: (name) =>
+              repositories.get(
+                {
+                  opportunity: OpportunityWorkspaceEntity,
+                  note: NoteWorkspaceEntity,
+                  noteTarget: NoteTargetWorkspaceEntity,
+                }[name],
+              ),
+          });
+        } catch (error) {
+          stages.clear();
+          stagesBefore.forEach(([id, stage]) => stages.set(id, stage));
+          storedNotes.splice(0, storedNotes.length, ...notesBefore);
+          throw error;
+        }
+      },
     } as never,
     { linkCompaniesOfBusinessRequests: jest.fn().mockResolvedValue(0) } as never,
   );
@@ -179,6 +206,8 @@ const setUp = ({
     workspace,
     stages,
     storedNotes,
+    beforeTransaction,
+    insertNote: (repositories.get(NoteWorkspaceEntity) as { insert: jest.Mock }).insert,
   };
 };
 
@@ -371,5 +400,52 @@ describe('BookingPipelineService and leads written in the quote stage', () => {
 
     expect(opportunityRepository.update).not.toHaveBeenCalled();
     expect(Object.fromEntries(stages)).toEqual(opportunities);
+  });
+
+  it('leaves a lead whose quote is saved while the batch is being repaired', async () => {
+    const { ensure, stages, storedNotes, beforeTransaction } = setUp({
+      opportunities: { lead: 'QUOTE_SENT' },
+      notes: [{ opportunityId: 'lead', title: opened, markdown: quoteSet }],
+    });
+
+    beforeTransaction.mockImplementationOnce(() => {
+      storedNotes.push({
+        id: 'saved-meanwhile',
+        opportunityId: 'lead',
+        title: 'Booking saved for later',
+        markdown: quoteSet,
+        createdBy: { source: CREATED_BY.source, name: CREATED_BY.name },
+      });
+    });
+    await ensure();
+
+    expect(stages.get('lead')).toBe('QUOTE_SENT');
+    expect(storedNotes).toHaveLength(2);
+  });
+
+  it('keeps the stage when its note cannot be written, and repairs it the next time', async () => {
+    const { ensure, stages, storedNotes, insertNote } = setUp({
+      opportunities: { lead: 'QUOTE_SENT' },
+      notes: [{ opportunityId: 'lead', title: opened, markdown: quoteSet }],
+    });
+
+    insertNote.mockRejectedValueOnce(new Error('connection lost'));
+    await expect(ensure()).rejects.toThrow('connection lost');
+    expect(stages.get('lead')).toBe('QUOTE_SENT');
+
+    await ensure();
+    expect(stages.get('lead')).toBe('PRICE_SEEN');
+    expect(storedNotes).toHaveLength(2);
+  });
+
+  it('repairs a lead with a plain marker from the stage a new record gets', async () => {
+    const { ensure, stages } = setUp({
+      opportunities: { lead: 'NEW' },
+      notes: [{ opportunityId: 'lead', title: opened, markdown: 'Booking stage: QUOTE_SENT' }],
+    });
+
+    await ensure();
+
+    expect(stages.get('lead')).toBe('PRICE_SEEN');
   });
 });
