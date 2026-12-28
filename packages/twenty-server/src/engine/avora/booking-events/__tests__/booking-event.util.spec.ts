@@ -242,6 +242,30 @@ describe('lead events', () => {
     expect(parsed.kind === 'lead' && parsed.event.name).toBe(name);
   });
 
+  it.each([
+    ['closed', 'lost', 'lost'],
+    ['closed', 'handled', 'handled'],
+    ['closed', 'something_new', undefined],
+    ['reopened', 'lost', undefined],
+  ])('reads the outcome of a %s lead: %s', (name, outcome, expected) => {
+    const parsed = parseBookingEvent(
+      leadEvent({
+        type: `com.example.booking.lead.${name}`,
+        data: {
+          lead: LEAD,
+          module: 'moving',
+          occurred_at: '2026-12-15T10:29:58Z',
+          actor: 'human:staff',
+          outcome,
+        },
+      }),
+      PREFIX,
+      LEAD_PREFIX,
+    );
+
+    expect(parsed.kind === 'lead' && parsed.event.outcome).toBe(expected);
+  });
+
   it('ignores lead events when no lead prefix is configured, and unknown lead events', () => {
     expect(parseBookingEvent(leadEvent(), PREFIX).kind).toBe('ignored');
     expect(

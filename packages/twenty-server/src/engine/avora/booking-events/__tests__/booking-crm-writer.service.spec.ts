@@ -150,7 +150,16 @@ const setUp = () => {
     return { raw: [] };
   });
   opportunities.update.mockImplementation(
-    async (id: string, partial: Record<string, unknown>) => {
+    async (
+      criteria: string | { id: string; stage: string },
+      partial: Record<string, unknown>,
+    ) => {
+      const id = typeof criteria === 'string' ? criteria : criteria.id;
+
+      if (typeof criteria !== 'string' && records.get(id)?.stage !== criteria.stage) {
+        return { affected: 0 };
+      }
+
       records.set(id, { ...(records.get(id) ?? {}), ...partial });
 
       return { affected: 1 };
@@ -168,6 +177,9 @@ const setUp = () => {
 
     return { raw: [] };
   });
+  notes.findOne.mockImplementation(
+    async (options: { where: { id: string } }) => storedNotes.get(options.where.id) ?? null,
+  );
   noteTargets.insert.mockImplementation(async (target: { noteId: string }) => {
     targets.unshift(target);
 
@@ -212,6 +224,23 @@ const setUp = () => {
   const manager = {
     executeInWorkspaceContext: jest.fn(async (work: () => unknown) => work()),
     getRepository: jest.fn((entity: unknown) => repositories.get(entity)),
+    // All or nothing, as the database does it.
+    runInWorkspaceTransaction: jest.fn(
+      async (work: (scope: { getRepository: (name: string) => unknown }) => unknown) => {
+        const recordsBefore = [...records];
+
+        try {
+          return await work({
+            getRepository: (name) =>
+              ({ opportunity: opportunities, note: notes, noteTarget: noteTargets })[name],
+          });
+        } catch (error) {
+          records.clear();
+          recordsBefore.forEach(([id, record]) => records.set(id, record));
+          throw error;
+        }
+      },
+    ),
   };
   const writer = new BookingCrmWriterService(
     manager as unknown as WorkspaceOrmManager,
@@ -742,60 +771,154 @@ describe('BookingCrmWriterService and leads', () => {
   });
 
   describe('that a person closes', () => {
-    const closedId = '0193a5b2-0000-7000-8000-000000000014';
-    const reopenedId = '0193a5b2-0000-7000-8000-000000000015';
-    const closed = async (stage: string) => {
+    const id = (suffix: number) => `0193a5b2-0000-7000-8000-0000000001${suffix}`;
+    const inStage = async (stage: string) => {
       const context = setUp();
+      const { writer, records, repository } = context;
+      const move = (to: string) =>
+        records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), stage: to });
+      const close = (outcome: LeadEvent['outcome'], suffix: number, status: LeadView['status'] = 'closed') =>
+        writer.writeLead(
+          WORKSPACE_ID,
+          { ...leadEvent('closed', id(suffix)), outcome },
+          makeLeadView({ status }),
+        );
+      const reopen = (suffix: number) =>
+        writer.writeLead(WORKSPACE_ID, leadEvent('reopened', id(suffix)), makeLeadView());
+      const stageNow = () => records.get(LEAD_OPPORTUNITY_ID)?.stage;
+      const lastNote = () => repository(NoteWorkspaceEntity).insert.mock.lastCall?.[0];
 
-      await context.writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
-      context.records.set(LEAD_OPPORTUNITY_ID, {
-        ...context.records.get(LEAD_OPPORTUNITY_ID),
-        stage,
-      });
-      await context.writer.writeLead(
-        WORKSPACE_ID,
-        leadEvent('closed', closedId),
-        makeLeadView({ status: 'closed' }),
-      );
+      await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+      move(stage);
 
-      return context;
+      return { ...context, move, close, reopen, stageNow, lastNote };
     };
 
-    it.each(['PRICE_SEEN', 'MEETING'])('is lost, from %s', async (stage) => {
-      const { records, repository } = await closed(stage);
+    it.each(['PRICE_SEEN', 'MEETING'])(
+      'is lost from %s when closed as lost, and back there when reopened',
+      async (stage) => {
+        const { close, reopen, stageNow, lastNote } = await inStage(stage);
 
-      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('LOST');
-      expect(repository(NoteWorkspaceEntity).insert.mock.lastCall?.[0].title).toBe('Lead closed');
+        await close('lost', 10);
+        expect(stageNow()).toBe('LOST');
+        expect(lastNote().title).toBe('Lead closed');
+        expect(lastNote().bodyV2.markdown).toContain('Outcome: lost');
+        expect(lastNote().bodyV2.markdown).toContain(`Stage before closing: ${stage}`);
+
+        await reopen(11);
+        expect(stageNow()).toBe(stage);
+      },
+    );
+
+    it('keeps its stage when closed as handled, and says so in the note', async () => {
+      const { close, stageNow, lastNote } = await inStage('MEETING');
+
+      await close('handled', 10);
+
+      expect(stageNow()).toBe('MEETING');
+      expect(lastNote().bodyV2.markdown).toContain('Outcome: handled');
+      expect(lastNote().bodyV2.markdown).not.toContain('Booking stage');
     });
 
-    it('is in the price seen stage again when reopened', async () => {
-      const { writer, records } = await closed('PRICE_SEEN');
+    it('is no longer lost when the outcome is corrected to handled', async () => {
+      const { close, stageNow } = await inStage('MEETING');
 
-      await writer.writeLead(WORKSPACE_ID, leadEvent('reopened', reopenedId), makeLeadView());
+      await close('lost', 10);
+      await close('handled', 11);
 
-      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('PRICE_SEEN');
+      expect(stageNow()).toBe('MEETING');
+    });
+
+    it('stays won, also after the customer opens the agreement again', async () => {
+      const { writer, close, reopen, stageNow } = await inStage('CUSTOMER');
+
+      await close('lost', 10);
+      expect(stageNow()).toBe('CUSTOMER');
+
+      await reopen(11);
+      await writer.writeLead(WORKSPACE_ID, leadEvent('agreement_opened', id(12)), makeLeadView());
+      expect(stageNow()).toBe('CUSTOMER');
+    });
+
+    it('stays won when the win is recorded while the closing is written', async () => {
+      const { close, move, stageNow, manager } = await inStage('MEETING');
+      const transaction = manager.runInWorkspaceTransaction.getMockImplementation();
+
+      manager.runInWorkspaceTransaction.mockImplementationOnce(async (work) => {
+        move('CUSTOMER');
+
+        return transaction?.(work);
+      });
+
+      await expect(close('lost', 10)).rejects.toThrow();
+      await close('lost', 10);
+      expect(stageNow()).toBe('CUSTOMER');
+    });
+
+    it('is moved by no other event that sees it closed', async () => {
+      const { writer, stageNow } = await inStage('MEETING');
+
+      for (const [index, name] of (['agreement_opened', 'quote_saved', 'reopened'] as const).entries()) {
+        await writer.writeLead(
+          WORKSPACE_ID,
+          leadEvent(name, id(20 + index)),
+          makeLeadView({ status: 'closed' }),
+        );
+        expect(stageNow()).toBe('MEETING');
+      }
+    });
+
+    it('is lost again after a person moved it on, but not by a replay', async () => {
+      const { close, move, stageNow } = await inStage('PRICE_SEEN');
+
+      await close('lost', 10);
+      move('MEETING');
+      await close('lost', 10);
+      expect(stageNow()).toBe('MEETING');
+
+      await close('lost', 11);
+      expect(stageNow()).toBe('LOST');
+    });
+
+    it('keeps the stage before the first closing when it is closed twice', async () => {
+      const { close, reopen, stageNow } = await inStage('MEETING');
+
+      await close('lost', 10);
+      await close('lost', 11);
+      await reopen(12);
+
+      expect(stageNow()).toBe('MEETING');
     });
 
     it('keeps a stage a person chose after closing it when reopened', async () => {
-      const { writer, records } = await closed('PRICE_SEEN');
+      const { close, reopen, move, stageNow } = await inStage('PRICE_SEEN');
 
-      records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), stage: 'MEETING' });
-      await writer.writeLead(WORKSPACE_ID, leadEvent('reopened', reopenedId), makeLeadView());
+      await close('lost', 10);
+      move('MEETING');
+      await reopen(11);
 
-      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('MEETING');
+      expect(stageNow()).toBe('MEETING');
     });
 
-    it('follows the view, not the name of a late event', async () => {
-      const { writer, records } = await closed('PRICE_SEEN');
+    it('keeps its stage when the closing arrives after it was reopened', async () => {
+      const { close, stageNow } = await inStage('MEETING');
 
-      await writer.writeLead(WORKSPACE_ID, leadEvent('reopened', reopenedId), makeLeadView());
-      await writer.writeLead(
-        WORKSPACE_ID,
-        leadEvent('closed', '0193a5b2-0000-7000-8000-000000000016'),
-        makeLeadView(),
-      );
+      await close('lost', 10, 'open');
 
-      expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('PRICE_SEEN');
+      expect(stageNow()).toBe('MEETING');
+    });
+
+    it('keeps its stage when the note cannot be written, and is closed by the retry', async () => {
+      const { close, reopen, stageNow, repository } = await inStage('MEETING');
+
+      repository(NoteWorkspaceEntity).insert.mockRejectedValueOnce(new Error('connection lost'));
+      await expect(close('lost', 10)).rejects.toThrow('connection lost');
+      expect(stageNow()).toBe('MEETING');
+
+      await close('lost', 10);
+      expect(stageNow()).toBe('LOST');
+      await reopen(11);
+      expect(stageNow()).toBe('MEETING');
     });
   });
 
@@ -924,7 +1047,7 @@ describe('BookingCrmWriterService and business removal requests', () => {
     await writer.writeLead(WORKSPACE_ID, b2bEvent(), b2bView());
     await writer.writeLead(
       WORKSPACE_ID,
-      named('closed', '0193a5b2-0000-7000-8000-000000000031'),
+      { ...named('closed', '0193a5b2-0000-7000-8000-000000000031'), outcome: 'lost' },
       b2bView({ status: 'closed' }),
     );
     expect(records.get(B2B_OPPORTUNITY_ID)?.stage).toBe('LOST');
