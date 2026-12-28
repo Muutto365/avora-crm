@@ -329,7 +329,7 @@ export class BookingEventsController {
       view.code === 'lead_not_found' &&
       (event.name === 'closed' || event.name === 'reopened')
     ) {
-      this.logger.log(`Lead event ${event.id} (${event.name}) ignored: the lead has no view`);
+      this.logger.warn(`Lead event ${event.id} (${event.name}) ignored: the lead has no view`);
       response.status(202);
 
       return { status: 'ignored' };

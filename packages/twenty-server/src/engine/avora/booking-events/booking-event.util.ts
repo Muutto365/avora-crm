@@ -141,10 +141,16 @@ export type BookingEvent = {
   actor: string;
 };
 
+// Why a person closed a lead without a booking: dealt with some other way, or
+// the customer was lost.
+export type LeadOutcome = 'handled' | 'lost';
+
 export type LeadEvent = {
   id: string;
   name: LeadEventName;
   lead: LeadReference;
+  // Of a closed lead, when the event gives one this server knows.
+  outcome?: LeadOutcome;
   occurredAt: string;
   actor: string;
 };
@@ -263,7 +269,15 @@ const parseLeadEvent = (
     return { kind: 'invalid', reason: 'data' };
   }
 
-  return { kind: 'lead', event: { id, name, lead, ...occurrence } };
+  const outcome =
+    name === 'closed' && (data.outcome === 'handled' || data.outcome === 'lost')
+      ? data.outcome
+      : undefined;
+
+  return {
+    kind: 'lead',
+    event: { id, name, lead, ...(isDefined(outcome) ? { outcome } : {}), ...occurrence },
+  };
 };
 
 // Checks the envelope and reads the booking part. An event of another
@@ -379,8 +393,10 @@ export const NOTE_TITLE_FOR_LEAD_EVENT: Record<LeadEventName, string> = {
 // A business request needs a person to contact the business and arrange the
 // inspection: a stage the pipeline already uses for work waiting on a call.
 export const BUSINESS_REQUEST_OPEN_STAGE = 'FOLLOW_UP';
-// A lead closed without a booking, or a business request declined or cancelled.
+// A lead closed as lost, or a business request declined or cancelled.
 export const LEAD_CLOSED_STAGE = 'LOST';
+// The stage of a deal that is won; closing its lead never takes it back.
+export const WON_STAGE = 'CUSTOMER';
 
 export const BUSINESS_REQUEST_TASK_TITLE =
   'Contact business customer / arrange inspection';

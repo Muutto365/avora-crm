@@ -15,6 +15,7 @@ import {
   LEAD_OPEN_STAGE,
   LEAD_QUOTE_SAVED_STAGE,
   type LeadEvent,
+  type LeadOutcome,
   NOTE_TITLE_FOR_EVENT,
   NOTE_TITLE_FOR_LEAD_EVENT,
   opportunityIdForBooking,
@@ -26,9 +27,11 @@ import {
   stageForStatus,
   STATUS_CHANGING_EVENTS,
   stripInvisible,
+  WON_STAGE,
 } from 'src/engine/avora/booking-events/booking-event.util';
 import {
   newestStageMarker,
+  stageBeforeClosingLine,
   type StageMarker,
   stageNotAvailableLine,
   stageSetLine,
@@ -40,6 +43,7 @@ import {
 import { buildFieldMapsFromFlatObjectMetadata } from 'src/engine/metadata-modules/flat-field-metadata/utils/build-field-maps-from-flat-object-metadata.util';
 import { findFlatEntityByIdInFlatEntityMaps } from 'src/engine/metadata-modules/flat-entity/utils/find-flat-entity-by-id-in-flat-entity-maps.util';
 import { buildSystemAuthContext } from 'src/engine/twenty-orm/utils/build-system-auth-context.util';
+import { type WorkspaceRepository } from 'src/engine/twenty-orm/repository/workspace-repository';
 import { WorkspaceOrmManager } from 'src/engine/twenty-orm/workspace-orm.manager';
 import { CompanyWorkspaceEntity } from 'src/modules/company/standard-objects/company.workspace-entity';
 import { NoteTargetWorkspaceEntity } from 'src/modules/note/standard-objects/note-target.workspace-entity';
@@ -291,6 +295,7 @@ export const leadNoteBody = (
   };
 
   add('Status', view.status);
+  add('Outcome', event.outcome);
   businessLines(view).forEach(([label, value]) => add(label, value));
   add('Date', view.move_date);
 
@@ -323,28 +328,47 @@ export const leadNoteBody = (
   return lines.join('\n');
 };
 
-// The stage a lead event derives. An open agreement lead has seen its price;
-// one whose quote was saved is where a reserved booking is; a business
-// request waits for a person to call; a closed lead is lost; a converted
-// lead leaves the stage to its booking's events.
-const leadStage = (
-  view: LeadView,
-  eventName: LeadEvent['name'],
-): string | undefined => {
-  if (view.status === 'converted') {
-    return undefined;
-  }
-
-  if (view.status === 'closed') {
-    return LEAD_CLOSED_STAGE;
-  }
-
+// The stage of an open lead. An agreement lead has seen its price; one whose
+// quote was saved is where a reserved booking is; a business request waits for
+// a person to call.
+const openLeadStage = (event: LeadEvent, view: LeadView): string => {
   if (view.kind === 'b2b_request') {
     return BUSINESS_REQUEST_OPEN_STAGE;
   }
 
-  return eventName === 'quote_saved' ? LEAD_QUOTE_SAVED_STAGE : LEAD_OPEN_STAGE;
+  return event.name === 'quote_saved' ? LEAD_QUOTE_SAVED_STAGE : LEAD_OPEN_STAGE;
 };
+
+// The stage a lead starts in when its opportunity does not exist yet. A
+// business can decline its own request, which no closed event reports.
+const newLeadStage = (event: LeadEvent, view: LeadView): string | undefined => {
+  if (view.status === 'converted') {
+    return undefined;
+  }
+
+  return view.status === 'closed' &&
+    (event.outcome === 'lost' || event.name === 'b2b_requested')
+    ? LEAD_CLOSED_STAGE
+    : openLeadStage(event, view);
+};
+
+// What a person decided about the lead, while the view still agrees: a late
+// event must not undo a newer decision.
+const leadDecision = (
+  event: LeadEvent,
+  view: LeadView,
+): LeadDecision | undefined => {
+  if (event.name === 'closed' && view.status === 'closed') {
+    return event.outcome;
+  }
+
+  return event.name === 'reopened' && view.status === 'open' ? 'reopened' : undefined;
+};
+
+type LeadDecision = LeadOutcome | 'reopened';
+
+// The stage to write, and the marker its note ends with.
+type StageChange = { stage?: string; line?: string };
 
 // What one event writes to one opportunity.
 type OpportunityWrite = {
@@ -359,8 +383,10 @@ type OpportunityWrite = {
   company?: LeadView['company'];
   // undefined: this event leaves the stage alone.
   stage: string | undefined;
-  // The stage is set only where booking's last one still stands.
-  keepsStageOfPerson?: boolean;
+  // The stage of an opportunity this event creates, when it is another one.
+  stageWhenNew?: string;
+  // Only a person's decision closes a lead or opens it again.
+  decision?: { kind: LeadDecision; openStage: string };
   noteId: string;
   noteTitle: string;
   noteBody: (stageLine: string | undefined) => string;
@@ -485,6 +511,8 @@ export class BookingCrmWriterService {
     }
 
     const isBusinessRequest = event.name === 'b2b_requested' && view.kind === 'b2b_request';
+    const isDecision = event.name === 'closed' || event.name === 'reopened';
+    const decision = leadDecision(event, view);
     const result = await this.writeOpportunity({
       opportunityId,
       module: event.lead.module,
@@ -494,8 +522,11 @@ export class BookingCrmWriterService {
         : {}),
       // Whatever the event: the company belongs to the request.
       ...(view.kind === 'b2b_request' ? { company: view.company } : {}),
-      stage: leadStage(view, event.name),
-      keepsStageOfPerson: event.name === 'reopened',
+      stage: view.status === 'open' && !isDecision ? openLeadStage(event, view) : undefined,
+      stageWhenNew: newLeadStage(event, view),
+      ...(isDefined(decision)
+        ? { decision: { kind: decision, openStage: openLeadStage(event, view) } }
+        : {}),
       noteId: stableId(`${event.lead.reference}#${event.id}`),
       noteTitle: NOTE_TITLE_FOR_LEAD_EVENT[event.name],
       noteBody: (stageLine) => leadNoteBody(event, view, stageLine),
@@ -556,7 +587,7 @@ export class BookingCrmWriterService {
   private async writeOpportunity(
     write: OpportunityWrite,
   ): Promise<BookingWriteResult> {
-    const { opportunityId, view, stage } = write;
+    const { opportunityId, view } = write;
     const opportunityRepository = this.opportunities();
     const existing = await this.findOpportunity(opportunityId);
 
@@ -576,9 +607,10 @@ export class BookingCrmWriterService {
     const curated = curatedFieldsToWrite(existing ?? null, view, personId, companyId);
     let created = false;
     let stageApplied: boolean;
-    let stageLine = isDefined(stage) ? stageSetLine(stage) : undefined;
+    let stageLine: string | undefined;
 
     if (!isDefined(existing)) {
+      const stage = write.stage ?? write.stageWhenNew;
       const position =
         ((await opportunityRepository.maximum('position', undefined)) ?? 0) + 1;
       const record = {
@@ -594,38 +626,29 @@ export class BookingCrmWriterService {
       );
       created = true;
 
-      if (isDefined(stage) && !stageApplied) {
-        // The stage the database gave it instead.
-        const written = await this.findOpportunity(opportunityId);
-
-        stageLine = stageNotAvailableLine(stage, written?.stage);
+      if (isDefined(stage)) {
+        stageLine = stageApplied
+          ? stageSetLine(stage)
+          : // The stage the database gave it instead.
+            stageNotAvailableLine(stage, (await this.findOpportunity(opportunityId))?.stage);
       }
     } else {
-      // The same stage as booking derived last time: a person may have moved
-      // the opportunity since, and only a real status change moves it again.
-      // Unless last time the workspace could not take it and nobody has moved
-      // the opportunity from where it stayed: then it is still owed. A quote
-      // step and a reopened lead move it only from where booking left it.
-      const previous = isDefined(stage)
-        ? await this.previousBookingStage(opportunityId)
-        : undefined;
-      const isAlreadyHandled =
-        isDefined(stage) &&
-        isDefined(previous) &&
-        previous.keptStage !== existing.stage &&
-        (previous.stage === stage ||
-          (previous.stage !== existing.stage &&
-            (write.keepsStageOfPerson === true ||
-              isQuoteStep(previous.stage, stage))));
-      const stageToWrite =
-        isDefined(stage) && !isAlreadyHandled && existing.stage !== stage
-          ? stage
-          : undefined;
+      const change = isDefined(write.decision)
+        ? await this.decisionStageChange(write, write.decision, existing.stage)
+        : await this.bookingStageChange(opportunityId, write.stage, existing.stage);
 
-      stageApplied = isDefined(stage) && existing.stage === stage;
+      stageLine = change.line;
 
-      if (isDefined(stageToWrite) || Object.keys(curated).length > 0) {
-        const applied = await this.tryWithStage(stageToWrite, async (stageField) => {
+      if (write.decision?.kind === 'lost' && isDefined(change.stage)) {
+        stageApplied = await this.closeAsLost(write, change, curated, existing.stage);
+
+        return { opportunityId, personId, created, stageApplied };
+      }
+
+      stageApplied = isDefined(write.stage) && existing.stage === write.stage;
+
+      if (isDefined(change.stage) || Object.keys(curated).length > 0) {
+        const applied = await this.tryWithStage(change.stage, async (stageField) => {
           const update = { ...curated, ...stageField };
 
           if (Object.keys(update).length > 0) {
@@ -635,8 +658,8 @@ export class BookingCrmWriterService {
 
         stageApplied = stageApplied || applied;
 
-        if (isDefined(stageToWrite) && !applied) {
-          stageLine = stageNotAvailableLine(stageToWrite, existing.stage);
+        if (isDefined(change.stage) && !applied) {
+          stageLine = stageNotAvailableLine(change.stage, existing.stage);
         }
       }
     }
@@ -644,6 +667,135 @@ export class BookingCrmWriterService {
     await this.addNote(write, stageLine);
 
     return { opportunityId, personId, created, stageApplied };
+  }
+
+  private async bookingStageChange(
+    opportunityId: string,
+    stage: string | undefined,
+    currentStage: string,
+  ): Promise<StageChange> {
+    if (!isDefined(stage)) {
+      return {};
+    }
+
+    // The same stage as booking derived last time: a person may have moved
+    // the opportunity since, and only a real status change moves it again.
+    // Unless last time the workspace could not take it and nobody has moved
+    // the opportunity from where it stayed: then it is still owed. A quote
+    // step moves it only from where booking left it.
+    const previous = await this.previousBookingStage(opportunityId);
+    const isAlreadyHandled =
+      isDefined(previous) &&
+      previous.keptStage !== currentStage &&
+      (previous.stage === stage ||
+        (previous.stage !== currentStage && isQuoteStep(previous.stage, stage)));
+
+    return {
+      line: stageSetLine(stage),
+      ...(isAlreadyHandled || currentStage === stage ? {} : { stage }),
+    };
+  }
+
+  // Closing as lost moves the opportunity from any stage but a won one, also
+  // when booking's last stage was already the lost one. Reopening returns it
+  // to where it was, only while it still stands where the closing left it, and
+  // so does correcting the outcome to handled, which otherwise leaves the
+  // stage alone.
+  private async decisionStageChange(
+    write: OpportunityWrite,
+    { kind, openStage }: { kind: LeadDecision; openStage: string },
+    currentStage: string,
+  ): Promise<StageChange> {
+    if (await this.hasNote(write.noteId)) {
+      return {};
+    }
+
+    const previous = await this.previousBookingStage(write.opportunityId);
+    const wasLost = previous?.stage === LEAD_CLOSED_STAGE;
+
+    if (kind === 'lost') {
+      // No marker either: booking's last stage stays the one before.
+      if (currentStage === WON_STAGE) {
+        return {};
+      }
+
+      const isLost = currentStage === LEAD_CLOSED_STAGE;
+      const stageBefore = isLost
+        ? wasLost
+          ? previous?.stageBeforeClosing
+          : undefined
+        : currentStage;
+
+      return {
+        line: [
+          stageSetLine(LEAD_CLOSED_STAGE),
+          ...(isDefined(stageBefore) ? [stageBeforeClosingLine(stageBefore)] : []),
+        ].join('\n'),
+        ...(isLost ? {} : { stage: LEAD_CLOSED_STAGE }),
+      };
+    }
+
+    if (!wasLost || (kind === 'handled' && !isDefined(previous?.stageBeforeClosing))) {
+      return {};
+    }
+
+    return {
+      line: stageSetLine(openStage),
+      ...(currentStage === LEAD_CLOSED_STAGE
+        ? { stage: previous?.stageBeforeClosing ?? openStage }
+        : {}),
+    };
+  }
+
+  // The stage and its note in one transaction: a retry after half of it would
+  // no longer know the stage to return to. Only from the stage that was read,
+  // so a win recorded meanwhile stays; the event is then tried again.
+  private async closeAsLost(
+    write: OpportunityWrite,
+    { stage, line }: StageChange,
+    curated: Record<string, unknown>,
+    currentStage: string,
+  ): Promise<boolean> {
+    return this.tryWithStage(stage, (stageField) =>
+      this.workspaceOrmManager.runInWorkspaceTransaction(async (transactionScope) => {
+        const update = { ...curated, ...stageField };
+
+        if (Object.keys(update).length > 0) {
+          const { affected } = await transactionScope
+            .getRepository<OpportunityWorkspaceEntity>('opportunity', {
+              shouldBypassPermissionChecks: true,
+            })
+            .update({ id: write.opportunityId, stage: currentStage }, update);
+
+          if (affected === 0) {
+            throw new Error('The opportunity was moved while its lead was being closed');
+          }
+        }
+
+        await this.addNote(
+          write,
+          isDefined(stageField.stage)
+            ? line
+            : stageNotAvailableLine(LEAD_CLOSED_STAGE, currentStage),
+          {
+            notes: transactionScope.getRepository<NoteWorkspaceEntity>('note', {
+              shouldBypassPermissionChecks: true,
+            }),
+            noteTargets: transactionScope.getRepository<NoteTargetWorkspaceEntity>('noteTarget', {
+              shouldBypassPermissionChecks: true,
+            }),
+          },
+        );
+      }),
+    );
+  }
+
+  private async hasNote(noteId: string): Promise<boolean> {
+    const note = await this.workspaceOrmManager
+      .getRepository(NoteWorkspaceEntity, { shouldBypassPermissionChecks: true })
+      .findOne({ where: { id: noteId }, withDeleted: true });
+
+    return isDefined(note);
   }
 
   private async previousBookingStage(
@@ -938,18 +1090,21 @@ export class BookingCrmWriterService {
   private async addNote(
     write: OpportunityWrite,
     stageLine: string | undefined,
+    repositories: {
+      notes: Pick<WorkspaceRepository<NoteWorkspaceEntity>, 'insert'>;
+      noteTargets: Pick<WorkspaceRepository<NoteTargetWorkspaceEntity>, 'insert'>;
+    } = {
+      notes: this.workspaceOrmManager.getRepository(NoteWorkspaceEntity, {
+        shouldBypassPermissionChecks: true,
+      }),
+      noteTargets: this.workspaceOrmManager.getRepository(NoteTargetWorkspaceEntity, {
+        shouldBypassPermissionChecks: true,
+      }),
+    },
   ): Promise<void> {
-    const noteRepository = this.workspaceOrmManager.getRepository(
-      NoteWorkspaceEntity,
-      { shouldBypassPermissionChecks: true },
-    );
-    const noteTargetRepository = this.workspaceOrmManager.getRepository(
-      NoteTargetWorkspaceEntity,
-      { shouldBypassPermissionChecks: true },
-    );
     const { noteId, opportunityId } = write;
 
-    await noteRepository.insert(
+    await repositories.notes.insert(
       {
         id: noteId,
         title: write.noteTitle,
@@ -959,7 +1114,7 @@ export class BookingCrmWriterService {
       },
       { onConflictDoNothing: true },
     );
-    await noteTargetRepository.insert(
+    await repositories.noteTargets.insert(
       {
         id: stableId(`${noteId}#target`),
         noteId,
