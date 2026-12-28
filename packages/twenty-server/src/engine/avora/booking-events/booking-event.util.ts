@@ -106,7 +106,14 @@ export type BookingEventName = (typeof BOOKING_EVENT_NAMES)[number];
 // a move and opened or saved the agreement).
 // A business's removal request is a lead too: it asks for an inspection
 // before any booking exists.
-export const LEAD_EVENT_NAMES = ['agreement_opened', 'quote_saved', 'b2b_requested'] as const;
+// A person can close an open lead without a booking, and open it again.
+export const LEAD_EVENT_NAMES = [
+  'agreement_opened',
+  'quote_saved',
+  'b2b_requested',
+  'closed',
+  'reopened',
+] as const;
 
 export type LeadEventName = (typeof LEAD_EVENT_NAMES)[number];
 
@@ -365,13 +372,15 @@ export const NOTE_TITLE_FOR_LEAD_EVENT: Record<LeadEventName, string> = {
   agreement_opened: 'Agreement opened',
   quote_saved: 'Quote saved',
   b2b_requested: 'Business removal request',
+  closed: 'Lead closed',
+  reopened: 'Lead reopened',
 };
 
 // A business request needs a person to contact the business and arrange the
 // inspection: a stage the pipeline already uses for work waiting on a call.
 export const BUSINESS_REQUEST_OPEN_STAGE = 'FOLLOW_UP';
-// A business request that was declined or cancelled.
-export const BUSINESS_REQUEST_CLOSED_STAGE = 'LOST';
+// A lead closed without a booking, or a business request declined or cancelled.
+export const LEAD_CLOSED_STAGE = 'LOST';
 
 export const BUSINESS_REQUEST_TASK_TITLE =
   'Contact business customer / arrange inspection';

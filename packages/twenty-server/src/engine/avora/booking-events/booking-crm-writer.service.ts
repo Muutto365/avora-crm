@@ -8,10 +8,10 @@ import { v4 } from 'uuid';
 import {
   type BookingEvent,
   type BookingModule,
-  BUSINESS_REQUEST_CLOSED_STAGE,
   BUSINESS_REQUEST_OPEN_STAGE,
   BUSINESS_REQUEST_TASK_TITLE,
   isQuoteStep,
+  LEAD_CLOSED_STAGE,
   LEAD_OPEN_STAGE,
   LEAD_QUOTE_SAVED_STAGE,
   type LeadEvent,
@@ -325,23 +325,22 @@ export const leadNoteBody = (
 
 // The stage a lead event derives. An open agreement lead has seen its price;
 // one whose quote was saved is where a reserved booking is; a business
-// request waits for a person to call; a closed request is lost; a converted
+// request waits for a person to call; a closed lead is lost; a converted
 // lead leaves the stage to its booking's events.
 const leadStage = (
   view: LeadView,
   eventName: LeadEvent['name'],
-  isBusinessRequest: boolean,
 ): string | undefined => {
   if (view.status === 'converted') {
     return undefined;
   }
 
-  if (isBusinessRequest) {
-    return view.status === 'closed' ? BUSINESS_REQUEST_CLOSED_STAGE : BUSINESS_REQUEST_OPEN_STAGE;
+  if (view.status === 'closed') {
+    return LEAD_CLOSED_STAGE;
   }
 
-  if (view.status !== 'open') {
-    return undefined;
+  if (view.kind === 'b2b_request') {
+    return BUSINESS_REQUEST_OPEN_STAGE;
   }
 
   return eventName === 'quote_saved' ? LEAD_QUOTE_SAVED_STAGE : LEAD_OPEN_STAGE;
@@ -493,7 +492,7 @@ export class BookingCrmWriterService {
         : {}),
       // Whatever the event: the company belongs to the request.
       ...(view.kind === 'b2b_request' ? { company: view.company } : {}),
-      stage: leadStage(view, event.name, isBusinessRequest),
+      stage: leadStage(view, event.name),
       noteId: stableId(`${event.lead.reference}#${event.id}`),
       noteTitle: NOTE_TITLE_FOR_LEAD_EVENT[event.name],
       noteBody: (stageLine) => leadNoteBody(event, view, stageLine),
