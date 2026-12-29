@@ -102,7 +102,9 @@ its contact and timeline notes for each booking
 - **Closing notes.** The note staff wrote is read from the lead's view when the
   `closed` event is processed. The event succeeds only once the note, and the
   "do not contact" mark when the customer asked for it, are written; until then
-  it answers 503 and comes again, and the booking service keeps the closing. On
+  it answers 503 and comes again, and the booking service keeps the closing. So
+  does the event of a closed lead whose view does not carry `closing` at all: the
+  booking service must serve it before this version is released. On
   a trashed opportunity the note is added to the contact too. A lead that has
   no view has no closing note here.
 - **What a trashed lead opportunity loses.** A booking whose lead's

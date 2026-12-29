@@ -349,6 +349,19 @@ export class BookingEventsController {
       throw new UnprocessableEntityException('lead_mismatch');
     }
 
+    // The booking service may let go of a closing once its event has
+    // succeeded, so a view too old to carry it is not a success: tried again
+    // until the view does.
+    if (
+      event.name === 'closed' &&
+      view.view.status === 'closed' &&
+      view.view.closing === undefined
+    ) {
+      this.logger.warn(`Lead event ${event.id} not written: the view does not say how the lead was closed`);
+
+      throw new ServiceUnavailableException();
+    }
+
     let result: BookingWriteResult;
 
     try {

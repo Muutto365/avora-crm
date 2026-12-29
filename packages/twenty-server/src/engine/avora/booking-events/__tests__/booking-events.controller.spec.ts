@@ -367,6 +367,33 @@ describe('BookingEventsController and leads', () => {
     },
   );
 
+  it('tries a closing again while the view of the closed lead does not carry it', async () => {
+    const closing = { note: 'x', closed_at: '2026-12-29T10:00:00.000Z', do_not_contact: false };
+    const deliver = (name: string, view: Partial<LeadView>) => {
+      const context = setUp({ leadViewResult: { ok: true, view: { ...leadView(), ...view } } });
+      const body = { ...leadEventBody(), type: `com.example.booking.lead.${name}` };
+
+      return { ...context, answer: context.controller.receive(request(body), context.response) };
+    };
+
+    const old = deliver('closed', { status: 'closed' });
+
+    await expect(old.answer).rejects.toMatchObject({ status: 503 });
+    expect(old.writeLead).not.toHaveBeenCalled();
+
+    // Told of the closing, told there is none, no longer closed, or another
+    // event of the lead: written.
+    for (const { answer } of [
+      deliver('closed', { status: 'closed', closing }),
+      deliver('closed', { status: 'closed', closing: null }),
+      deliver('closed', { status: 'open' }),
+      deliver('closed', { status: 'converted' }),
+      deliver('agreement_opened', { status: 'closed' }),
+    ]) {
+      await expect(answer).resolves.toMatchObject({ status: 'written' });
+    }
+  });
+
   it('acknowledges and drops lead events while no lead prefix is configured', async () => {
     const { controller, response, readLead } = setUp({ leadTypePrefix: null });
 
