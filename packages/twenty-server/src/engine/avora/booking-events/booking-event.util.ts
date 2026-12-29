@@ -159,6 +159,8 @@ export type ParsedEvent =
   | { kind: 'booking'; event: BookingEvent }
   | { kind: 'lead'; event: LeadEvent }
   | { kind: 'ignored'; reason: string; type?: string }
+  // A closed lead, on a server with no lead event prefix.
+  | { kind: 'not_configured' }
   | { kind: 'invalid'; reason: string };
 
 const UUID_PATTERN =
@@ -314,6 +316,12 @@ export const parseBookingEvent = (
     return parseLeadEvent(id, type, type.slice(leadTypePrefix.length), subject, tenantid, data);
   }
 
+  // Not dropped as other lead events are: the sender takes a delivered closing
+  // for written.
+  if (!isDefined(leadTypePrefix) && type.endsWith('.lead.closed')) {
+    return { kind: 'not_configured' };
+  }
+
   if (!type.startsWith(typePrefix)) {
     return { kind: 'ignored', reason: 'not a booking event', type };
   }
@@ -389,6 +397,9 @@ export const NOTE_TITLE_FOR_LEAD_EVENT: Record<LeadEventName, string> = {
   closed: 'Lead closed',
   reopened: 'Lead reopened',
 };
+
+// What staff wrote when they closed a lead, on a note of its own.
+export const CLOSING_NOTE_TITLE = 'Closing note';
 
 // A business request needs a person to contact the business and arrange the
 // inspection: a stage the pipeline already uses for work waiting on a call.

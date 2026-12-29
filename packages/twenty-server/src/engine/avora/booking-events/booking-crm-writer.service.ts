@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 
-import { FieldActorSource } from 'twenty-shared/types';
+import { FieldActorSource, FieldMetadataType } from 'twenty-shared/types';
 import { isDefined } from 'twenty-shared/utils';
 import { ILike, In } from 'typeorm';
 import { v4 } from 'uuid';
@@ -10,6 +10,7 @@ import {
   type BookingModule,
   BUSINESS_REQUEST_OPEN_STAGE,
   BUSINESS_REQUEST_TASK_TITLE,
+  CLOSING_NOTE_TITLE,
   isQuoteStep,
   LEAD_CLOSED_STAGE,
   LEAD_OPEN_STAGE,
@@ -38,8 +39,13 @@ import {
 } from 'src/engine/avora/booking-events/booking-stage-marker.util';
 import {
   type BookingView,
+  type LeadClosing,
   type LeadView,
 } from 'src/engine/avora/booking-events/booking-view.client';
+import {
+  PERSON_DO_NOT_CONTACT_FIELD,
+  SalesFieldsService,
+} from 'src/engine/avora/provisioning/sales-fields.service';
 import { buildFieldMapsFromFlatObjectMetadata } from 'src/engine/metadata-modules/flat-field-metadata/utils/build-field-maps-from-flat-object-metadata.util';
 import { findFlatEntityByIdInFlatEntityMaps } from 'src/engine/metadata-modules/flat-entity/utils/find-flat-entity-by-id-in-flat-entity-maps.util';
 import { buildSystemAuthContext } from 'src/engine/twenty-orm/utils/build-system-auth-context.util';
@@ -68,6 +74,10 @@ export const CREATED_BY = {
 };
 
 const MAXIMUM_NOTE_VALUE_LENGTH = 500;
+// Far above what the booking service takes, so a note is never cut short.
+const MAXIMUM_CLOSING_NOTE_LENGTH = 10_000;
+// A closing older than this is history: only its note and mark are written.
+const SETTLED_CLOSING_AGE_MILLISECONDS = 24 * 60 * 60 * 1000;
 
 // The company's business ID: a custom field of the workspace.
 const COMPANY_BUSINESS_ID_FIELD = 'businessId';
@@ -87,17 +97,37 @@ export const isUnknownSelectOptionError = (error: unknown): boolean => {
   return messages.some((message) => /invalid input value for enum/i.test(message));
 };
 
-// View strings come from another service and, through it, from customers:
-// one line each, control characters removed, markdown inert, bounded.
-export const noteValue = (value: string): string =>
+const inertLine = (value: string): string =>
   stripInvisible(value)
     // Each value follows "Label: ", so line-start syntax (lists, headings)
     // cannot occur; inline syntax (links, emphasis, code, html) is escaped.
     .replace(/[\\`*_{}[\]()!|<>~]/g, (character) => `\\${character}`)
     // A bare URL must not become a link: break the scheme and www forms.
     .replace(/([a-z][a-z0-9+.-]*):\/\//gi, '$1\\://')
-    .replace(/\bwww\./gi, (match) => `${match.slice(0, 3)}\\.`)
-    .slice(0, MAXIMUM_NOTE_VALUE_LENGTH);
+    .replace(/\bwww\./gi, (match) => `${match.slice(0, 3)}\\.`);
+
+// View strings come from another service and, through it, from customers:
+// one line each, control characters removed, markdown inert, bounded.
+export const noteValue = (value: string): string =>
+  inertLine(value).slice(0, MAXIMUM_NOTE_VALUE_LENGTH);
+
+// Text a person wrote on several lines, as a quotation. The quote mark on
+// every line keeps its line breaks safe: no line of it can be read as one of
+// the lines that carry data here ("Booking stage set: …", "Lead: …").
+export const quotedText = (value: string): string =>
+  value
+    .slice(0, MAXIMUM_CLOSING_NOTE_LENGTH)
+    .trim()
+    .split(/\r\n|[\n\r]/)
+    .map((line) =>
+      inertLine(line)
+        // Here line-start syntax can occur: headings, lists and rules.
+        .replace(/^([#+=-])/, '\\$1')
+        .replace(/^(\d+)\./, '$1\\.'),
+    )
+    // Two spaces: a line break in markdown, not one flowing paragraph.
+    .map((line) => (line.length > 0 ? `> ${line}  ` : '>'))
+    .join('\n');
 
 // The name as the booking service holds it, split at the last space, as
 // the previous integration did.
@@ -328,6 +358,35 @@ export const leadNoteBody = (
   return lines.join('\n');
 };
 
+// Whether the customer's request not to be contacted is on their record.
+type DoNotContactMark = 'marked' | 'no_contact' | 'no_field';
+
+const DO_NOT_CONTACT_LINE: Record<DoNotContactMark, string> = {
+  marked: 'The customer asked not to be contacted. The contact is marked "Do not contact".',
+  no_contact:
+    'The customer asked not to be contacted. There is no contact record to mark: keep to it by hand.',
+  no_field:
+    'The customer asked not to be contacted. The contact could not be marked: keep to it by hand.',
+};
+
+const hasText = (value: string | null): value is string =>
+  isDefined(value) && stripInvisible(value).length > 0;
+
+const STAGE_LEFT_LINE =
+  'The lead was closed as lost, but this arrived more than a day later. The stage was not changed: move it by hand if it still applies.';
+
+export const closingNoteBody = (
+  { note, closed_at: closedAt }: LeadClosing,
+  mark: DoNotContactMark | undefined,
+  isStageLeft: boolean,
+): string =>
+  [
+    ...(hasText(note) ? [quotedText(note)] : []),
+    ...(isDefined(mark) ? [DO_NOT_CONTACT_LINE[mark]] : []),
+    ...(isStageLeft ? [STAGE_LEFT_LINE] : []),
+    `Closed at: ${closedAt}`,
+  ].join('\n\n');
+
 // The stage of an open lead. An agreement lead has seen its price; one whose
 // quote was saved is where a reserved booking is; a business request waits for
 // a person to call.
@@ -396,7 +455,10 @@ type OpportunityWrite = {
 export class BookingCrmWriterService {
   private readonly logger = new Logger(BookingCrmWriterService.name);
 
-  constructor(private readonly workspaceOrmManager: WorkspaceOrmManager) {}
+  constructor(
+    private readonly workspaceOrmManager: WorkspaceOrmManager,
+    private readonly salesFieldsService: SalesFieldsService,
+  ) {}
 
   async write(
     workspaceId: string,
@@ -414,6 +476,13 @@ export class BookingCrmWriterService {
     event: LeadEvent,
     view: LeadView,
   ): Promise<BookingWriteResult> {
+    // A workspace provisioned before the mark existed gets it now: the
+    // customer's request is not lost for want of a field. Before the workspace
+    // context, which reads the fields once.
+    if (event.name === 'closed' && view.closing?.do_not_contact === true) {
+      await this.salesFieldsService.ensureForWorkspace(workspaceId);
+    }
+
     return this.workspaceOrmManager.executeInWorkspaceContext(
       async () => this.writeLeadInWorkspace(event, view),
       buildSystemAuthContext(workspaceId),
@@ -510,6 +579,39 @@ export class BookingCrmWriterService {
       }
     }
 
+    if (event.name === 'closed' && isDefined(view.closing)) {
+      // An old closing, or the same one sent again as a new event: its stage is
+      // settled, and people may have moved, trashed or purged the opportunity
+      // since. An old one may have left no trace here to tell it by.
+      const isOld =
+        Date.now() - Date.parse(view.closing.closed_at) > SETTLED_CLOSING_AGE_MILLISECONDS;
+      const isHandled = await this.isClosingHandled(opportunityId, view.closing);
+      const result = isOld || isHandled
+        ? { opportunityId, personId: null, created: false, stageApplied: false }
+        : await this.writeLeadEvent(opportunityId, event, view);
+
+      await this.recordClosing(opportunityId, event, view, view.closing, {
+        isOld,
+        isLossSkipped: isOld && !isHandled && leadDecision(event, view) === 'lost',
+      });
+
+      return result;
+    }
+
+    if (event.name === 'closed' && view.closing === null) {
+      this.logger.warn(
+        `Lead event ${event.id}: the booking service no longer has the closing; no closing note`,
+      );
+    }
+
+    return this.writeLeadEvent(opportunityId, event, view);
+  }
+
+  private async writeLeadEvent(
+    opportunityId: string,
+    event: LeadEvent,
+    view: LeadView,
+  ): Promise<BookingWriteResult> {
     const isBusinessRequest = event.name === 'b2b_requested' && view.kind === 'b2b_request';
     const isDecision = event.name === 'closed' || event.name === 'reopened';
     const decision = leadDecision(event, view);
@@ -537,6 +639,193 @@ export class BookingCrmWriterService {
     }
 
     return result;
+  }
+
+  // Whether an event told of this closing before. The time of a closing's own
+  // event is the time of the closing, and its note carries it.
+  private async isClosingHandled(
+    opportunityId: string,
+    closing: LeadClosing,
+  ): Promise<boolean> {
+    const targets = await this.workspaceOrmManager
+      .getRepository(NoteTargetWorkspaceEntity, { shouldBypassPermissionChecks: true })
+      .find({
+        where: { targetOpportunityId: opportunityId },
+        relations: ['note'],
+        withDeleted: true,
+      });
+
+    return targets.some((target) => {
+      const { note } = target as {
+        note?: { title?: string | null; bodyV2?: { markdown?: unknown } | null } | null;
+      };
+      const markdown = note?.bodyV2?.markdown;
+      const at = typeof markdown === 'string' ? /^At: (.+)$/m.exec(markdown)?.[1] : undefined;
+
+      return (
+        note?.title === NOTE_TITLE_FOR_LEAD_EVENT.closed &&
+        isDefined(at) &&
+        Date.parse(at) === Date.parse(closing.closed_at)
+      );
+    });
+  }
+
+  // What staff wrote when they closed the lead, once per closing whatever
+  // event told of it. The note is written last: once it is there the closing
+  // is done with, and a later event never marks a contact again that a person
+  // has cleared. The booking service lets go of the closing once the event has
+  // succeeded, so whatever could not be written must fail here.
+  private async recordClosing(
+    opportunityId: string,
+    event: LeadEvent,
+    view: LeadView,
+    closing: LeadClosing,
+    { isOld, isLossSkipped }: { isOld: boolean; isLossSkipped: boolean },
+  ): Promise<void> {
+    const hasContent = hasText(closing.note) || closing.do_not_contact;
+
+    if (!hasContent && !isLossSkipped) {
+      return;
+    }
+
+    const noteId = stableId(`${event.lead.reference}#closing#${closing.closed_at}`);
+
+    if (await this.hasNote(noteId)) {
+      return;
+    }
+
+    const opportunity = await this.findOpportunity(opportunityId);
+
+    // An old closing makes no opportunity: the lead never had one, or a person
+    // purged it.
+    if (!isDefined(opportunity) && !isOld) {
+      throw new Error('The opportunity went away while its closing was being written');
+    }
+
+    const isVisible = isDefined(opportunity) && !isDefined(opportunity.deletedAt);
+    // Still open though its lead was lost: said in the note, or nobody would
+    // know.
+    const isStageLeft =
+      isLossSkipped &&
+      isVisible &&
+      opportunity.stage !== LEAD_CLOSED_STAGE &&
+      opportunity.stage !== WON_STAGE;
+
+    if (!hasContent && !isStageLeft) {
+      return;
+    }
+
+    if (isStageLeft) {
+      this.logger.warn(
+        `Lead event ${event.id}: lead ${event.lead.leadId} was closed as lost more than a day ago; the stage of opportunity ${opportunityId} was not changed`,
+      );
+    }
+
+    // The opportunity's contact, and the lead's own customer when people made
+    // somebody else the contact. Also from the trash: a person restored later
+    // still asked not to be contacted.
+    const people = [
+      isDefined(opportunity?.pointOfContactId)
+        ? await this.people().findOne({
+            where: { id: opportunity.pointOfContactId },
+            withDeleted: true,
+          })
+        : null,
+      await this.findPersonByEmail(view.contact.email),
+    ].filter(isDefined);
+    const mark = closing.do_not_contact
+      ? await this.markDoNotContact([...new Set(people.map(({ id }) => id))])
+      : undefined;
+    const liveContact = people.find(({ deletedAt }) => !isDefined(deletedAt));
+    // Without an opportunity people see, the note is on the contact too; with
+    // none at all, on a trashed contact rather than nowhere.
+    const contact = isVisible
+      ? undefined
+      : (liveContact ?? (isDefined(opportunity) ? undefined : people[0]));
+
+    if (!isDefined(opportunity) && !isDefined(contact)) {
+      this.logger.error(
+        `Lead event ${event.id}: the closing of lead ${event.lead.leadId} was not written: opportunity ${opportunityId} and its contact are gone`,
+      );
+
+      return;
+    }
+
+    if (!isVisible && !isDefined(liveContact)) {
+      this.logger.warn(
+        `Lead event ${event.id}: the closing of lead ${event.lead.leadId} is on no record people see (opportunity ${opportunityId})`,
+      );
+    }
+
+    // Both or neither: a note without its record would count as written.
+    await this.workspaceOrmManager.runInWorkspaceTransaction(async (transactionScope) => {
+      const noteTargets = transactionScope.getRepository<NoteTargetWorkspaceEntity>('noteTarget', {
+        shouldBypassPermissionChecks: true,
+      });
+
+      await transactionScope
+        .getRepository<NoteWorkspaceEntity>('note', { shouldBypassPermissionChecks: true })
+        .insert(
+          {
+            id: noteId,
+            title: CLOSING_NOTE_TITLE,
+            bodyV2: { blocknote: null, markdown: closingNoteBody(closing, mark, isStageLeft) },
+            position: 0,
+            createdBy: CREATED_BY,
+          },
+          { onConflictDoNothing: true },
+        );
+
+      if (isDefined(opportunity)) {
+        await noteTargets.insert(
+          { id: stableId(`${noteId}#target`), noteId, targetOpportunityId: opportunityId },
+          { onConflictDoNothing: true },
+        );
+      }
+
+      if (isDefined(contact)) {
+        await noteTargets.insert(
+          { id: stableId(`${noteId}#person`), noteId, targetPersonId: contact.id },
+          { onConflictDoNothing: true },
+        );
+      }
+    });
+  }
+
+  // Only ever sets the mark: a person clears it.
+  private async markDoNotContact(personIds: string[]): Promise<DoNotContactMark> {
+    if (personIds.length === 0) {
+      return 'no_contact';
+    }
+
+    const personRepository = this.people();
+    const type = this.fieldType(personRepository, 'person', PERSON_DO_NOT_CONTACT_FIELD);
+
+    // It was added a moment ago: the metadata read here is older. Tried again.
+    if (!isDefined(type)) {
+      throw new Error(`person.${PERSON_DO_NOT_CONTACT_FIELD} is not there yet`);
+    }
+
+    // Trying again would not help: a person has to settle the field.
+    if (type !== FieldMetadataType.BOOLEAN) {
+      this.logger.error(
+        `A contact could not be marked: person.${PERSON_DO_NOT_CONTACT_FIELD} is ${type}, not a yes/no field`,
+      );
+
+      return 'no_field';
+    }
+
+    for (const personId of personIds) {
+      const { affected } = await personRepository.update(personId, {
+        [PERSON_DO_NOT_CONTACT_FIELD]: true,
+      });
+
+      if (affected === 0) {
+        throw new Error('A contact could not be marked');
+      }
+    }
+
+    return 'marked';
   }
 
   // One follow-up task per business request: its id is derived from the
@@ -909,9 +1198,7 @@ export class BookingCrmWriterService {
       return;
     }
 
-    const personRepository = this.workspaceOrmManager.getRepository(PersonWorkspaceEntity, {
-      shouldBypassPermissionChecks: true,
-    });
+    const personRepository = this.people();
     const person = await personRepository.findOne({ where: { id: personId } });
 
     if (isDefined(person) && !isDefined(person.companyId)) {
@@ -919,24 +1206,55 @@ export class BookingCrmWriterService {
     }
   }
 
-  // Whether this workspace's companies have a business ID: a custom field, so
-  // a workspace may not have it yet.
-  private companiesHaveBusinessId(): boolean {
+  // The type of a custom field, which a workspace may not have yet.
+  private fieldType(
+    { internalContext }: Pick<WorkspaceRepository<CompanyWorkspaceEntity>, 'internalContext'>,
+    objectName: 'company' | 'person',
+    fieldName: string,
+  ): FieldMetadataType | undefined {
     const { flatObjectMetadataMaps, flatFieldMetadataMaps, objectIdByNameSingular } =
-      this.companies().internalContext;
-    const company = findFlatEntityByIdInFlatEntityMaps({
-      flatEntityId: objectIdByNameSingular.company,
+      internalContext;
+    const objectMetadata = findFlatEntityByIdInFlatEntityMaps({
+      flatEntityId: objectIdByNameSingular[objectName],
       flatEntityMaps: flatObjectMetadataMaps,
     });
 
-    return (
-      isDefined(company) &&
-      isDefined(
-        buildFieldMapsFromFlatObjectMetadata(flatFieldMetadataMaps, company).fieldIdByName[
-          COMPANY_BUSINESS_ID_FIELD
-        ],
-      )
-    );
+    if (!isDefined(objectMetadata)) {
+      return undefined;
+    }
+
+    const fieldId = buildFieldMapsFromFlatObjectMetadata(flatFieldMetadataMaps, objectMetadata)
+      .fieldIdByName[fieldName];
+
+    return isDefined(fieldId)
+      ? findFlatEntityByIdInFlatEntityMaps({
+          flatEntityId: fieldId,
+          flatEntityMaps: flatFieldMetadataMaps,
+        })?.type
+      : undefined;
+  }
+
+  private companiesHaveBusinessId(): boolean {
+    return isDefined(this.fieldType(this.companies(), 'company', COMPANY_BUSINESS_ID_FIELD));
+  }
+
+  private people() {
+    return this.workspaceOrmManager.getRepository(PersonWorkspaceEntity, {
+      shouldBypassPermissionChecks: true,
+    });
+  }
+
+  // Also one in the trash: the email's unique index covers trashed people too,
+  // so an insert beside a trashed match would fail on every redelivery.
+  private async findPersonByEmail(value: string | null) {
+    const email = value?.trim().toLowerCase();
+
+    return isDefined(email) && email.length > 0
+      ? this.people().findOne({
+          where: { emails: { primaryEmail: email } },
+          withDeleted: true,
+        })
+      : null;
   }
 
   private companies() {
@@ -1032,17 +1350,8 @@ export class BookingCrmWriterService {
       return null;
     }
 
-    const personRepository = this.workspaceOrmManager.getRepository(
-      PersonWorkspaceEntity,
-      { shouldBypassPermissionChecks: true },
-    );
-    // The email's unique index covers trashed people too, so the lookup
-    // must see them: an insert beside a trashed match would fail on every
-    // redelivery.
-    const existing = await personRepository.findOne({
-      where: { emails: { primaryEmail: email } },
-      withDeleted: true,
-    });
+    const personRepository = this.people();
+    const existing = await this.findPersonByEmail(email);
 
     // A person trashed this contact: it is never restored, and the
     // opportunity is written without a point of contact, as a deleted

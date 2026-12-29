@@ -61,7 +61,9 @@ its contact and timeline notes for each booking
   already had an opportunity of its own keeps it, and its lead's events go
   there. If a person trashed the lead's opportunity, the booking gets an
   opportunity of its own instead. Without the prefix, lead events are
-  acknowledged and dropped; the lead and booking prefixes must not overlap.
+  acknowledged and dropped, except a closed lead, which answers 503: the booking
+  service takes a delivered closing for written. The lead and booking prefixes
+  must not overlap.
 - **Business removal requests.** A lead event of type `b2b_requested` (a
   business asked for an inspection before any booking) becomes an
   opportunity named by the company, in the FOLLOW_UP stage (LOST once the
@@ -99,6 +101,22 @@ its contact and timeline notes for each booking
   with the event; no other event moves the opportunity of a closed lead.
   Either event for a lead that has no view is acknowledged and dropped, with a
   warning in the log.
+- **Closing notes.** The note staff wrote is read from the lead's view when the
+  `closed` event is processed. The event succeeds only once the note, and the
+  "do not contact" mark when the customer asked for it, are written; until then
+  it answers 503 and comes again, and the booking service keeps the closing. So
+  does the event of a closed lead whose view does not carry `closing` at all: the
+  booking service must serve it before this version is released. On
+  a trashed opportunity the note is added to the contact too. A lead that has
+  no view has no closing note here; the event is acknowledged and an error
+  logged.
+- **Closings more than a day old.** When the event of a closing is processed more
+  than 24 hours after the lead was closed, only the closing note and the mark are
+  written: the stage stays as it is, and no opportunity or contact is made. So a
+  lead closed as lost during a longer outage keeps its stage, and a person moves
+  it: while the opportunity is still open the note says so, and a warning is
+  logged. If the opportunity is gone, the note is on the contact; if both are,
+  there is none, and an error is logged.
 - **What a trashed lead opportunity loses.** A booking whose lead's
   opportunity is in the trash gets its own opportunity: the lead's history
   stays in the trashed record and is not carried over, and restoring the

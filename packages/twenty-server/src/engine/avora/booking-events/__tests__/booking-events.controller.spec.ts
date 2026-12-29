@@ -1,5 +1,7 @@
 import { Readable } from 'stream';
 
+import { Logger } from '@nestjs/common';
+
 import { type Request, type Response } from 'express';
 import { type Repository } from 'typeorm';
 
@@ -356,16 +358,48 @@ describe('BookingEventsController and leads', () => {
         reason: 'x',
       };
       const { controller, response, writeLead } = setUp({ leadViewResult });
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
       const body = { ...leadEventBody(), type: `com.example.booking.lead.${name}` };
 
       expect(await controller.receive(request(body), response)).toEqual({ status: 'ignored' });
       expect(response.status).toHaveBeenCalledWith(202);
       expect(writeLead).not.toHaveBeenCalled();
+      expect(error.mock.calls.flat()).toEqual(
+        name === 'closed' ? [expect.stringContaining(LEAD_ID)] : [],
+      );
+      error.mockRestore();
       await expect(controller.receive(request(leadEventBody()), response)).rejects.toMatchObject({
         status: 422,
       });
     },
   );
+
+  it('tries a closing again while the view of the closed lead does not carry it', async () => {
+    const closing = { note: 'x', closed_at: '2026-12-29T10:00:00.000Z', do_not_contact: false };
+    const deliver = (name: string, view: Partial<LeadView>) => {
+      const context = setUp({ leadViewResult: { ok: true, view: { ...leadView(), ...view } } });
+      const body = { ...leadEventBody(), type: `com.example.booking.lead.${name}` };
+
+      return { ...context, answer: context.controller.receive(request(body), context.response) };
+    };
+
+    const old = deliver('closed', { status: 'closed' });
+
+    await expect(old.answer).rejects.toMatchObject({ status: 503 });
+    expect(old.writeLead).not.toHaveBeenCalled();
+
+    // Told of the closing, told there is none, no longer closed, or another
+    // event of the lead: written.
+    for (const { answer } of [
+      deliver('closed', { status: 'closed', closing }),
+      deliver('closed', { status: 'closed', closing: null }),
+      deliver('closed', { status: 'open' }),
+      deliver('closed', { status: 'converted' }),
+      deliver('agreement_opened', { status: 'closed' }),
+    ]) {
+      await expect(answer).resolves.toMatchObject({ status: 'written' });
+    }
+  });
 
   it('acknowledges and drops lead events while no lead prefix is configured', async () => {
     const { controller, response, readLead } = setUp({ leadTypePrefix: null });
@@ -373,6 +407,18 @@ describe('BookingEventsController and leads', () => {
     await expect(controller.receive(request(leadEventBody()), response)).resolves.toEqual({ status: 'ignored' });
     expect(response.status).toHaveBeenCalledWith(202);
     expect(readLead).not.toHaveBeenCalled();
+  });
+
+  it('has a closed lead sent again while no lead prefix is configured', async () => {
+    const { controller, response, readLead } = setUp({ leadTypePrefix: null });
+    const closed = { ...leadEventBody(), type: 'com.example.booking.lead.closed' };
+
+    await expect(controller.receive(request(closed), response)).rejects.toMatchObject({ status: 503 });
+    expect(readLead).not.toHaveBeenCalled();
+    // Another service's event is not this server's to act on.
+    await expect(
+      controller.receive(request({ ...closed, source: 'https://other.example.test' }), response),
+    ).resolves.toEqual({ status: 'ignored' });
   });
 });
 
