@@ -61,7 +61,9 @@ its contact and timeline notes for each booking
   already had an opportunity of its own keeps it, and its lead's events go
   there. If a person trashed the lead's opportunity, the booking gets an
   opportunity of its own instead. Without the prefix, lead events are
-  acknowledged and dropped; the lead and booking prefixes must not overlap.
+  acknowledged and dropped, except a closed lead, which answers 503: the booking
+  service takes a delivered closing for written. The lead and booking prefixes
+  must not overlap.
 - **Business removal requests.** A lead event of type `b2b_requested` (a
   business asked for an inspection before any booking) becomes an
   opportunity named by the company, in the FOLLOW_UP stage (LOST once the
@@ -106,7 +108,14 @@ its contact and timeline notes for each booking
   does the event of a closed lead whose view does not carry `closing` at all: the
   booking service must serve it before this version is released. On
   a trashed opportunity the note is added to the contact too. A lead that has
-  no view has no closing note here.
+  no view has no closing note here; the event is acknowledged and an error
+  logged.
+- **Closings more than a day old.** When the event of a closing is processed more
+  than 24 hours after the lead was closed, only the closing note and the mark are
+  written: the stage stays as it is, and no opportunity or contact is made. So a
+  lead closed as lost during a longer outage keeps its stage, and a person moves
+  it. If the opportunity is gone, the note is on the contact; if both are, there
+  is none, and a warning is logged.
 - **What a trashed lead opportunity loses.** A booking whose lead's
   opportunity is in the trash gets its own opportunity: the lead's history
   stays in the trashed record and is not carried over, and restoring the

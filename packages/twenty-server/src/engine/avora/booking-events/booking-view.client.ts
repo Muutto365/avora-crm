@@ -436,16 +436,18 @@ const parseClosing = (value: unknown): LeadClosing | undefined => {
   if (
     !isRecord(value) ||
     typeof value.closed_at !== 'string' ||
-    Number.isNaN(Date.parse(value.closed_at))
+    Number.isNaN(Date.parse(value.closed_at)) ||
+    typeof value.do_not_contact !== 'boolean' ||
+    (value.note !== null && typeof value.note !== 'string')
   ) {
     return undefined;
   }
 
   return {
-    note: stringOrNull(value.note),
+    note: value.note,
     // One spelling of the time: it identifies the closing.
     closed_at: new Date(value.closed_at).toISOString(),
-    do_not_contact: value.do_not_contact === true,
+    do_not_contact: value.do_not_contact,
   };
 };
 

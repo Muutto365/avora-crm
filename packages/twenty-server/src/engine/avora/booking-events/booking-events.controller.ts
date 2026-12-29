@@ -199,6 +199,14 @@ export class BookingEventsController {
       throw new BadRequestException(`invalid_event: ${parsed.reason}`);
     }
 
+    if (parsed.kind === 'not_configured') {
+      this.logger.error(
+        'A closed lead was refused: AVORA_BOOKING_LEAD_EVENT_TYPE_PREFIX is not set',
+      );
+
+      throw new ServiceUnavailableException();
+    }
+
     if (parsed.kind === 'ignored') {
       // The type is the producer's text: logged bounded and inert.
       const type = (parsed.type ?? 'unknown').replace(/[^A-Za-z0-9._-]/g, '?').slice(0, 200);
@@ -329,7 +337,15 @@ export class BookingEventsController {
       view.code === 'lead_not_found' &&
       (event.name === 'closed' || event.name === 'reopened')
     ) {
-      this.logger.warn(`Lead event ${event.id} (${event.name}) ignored: the lead has no view`);
+      const message = `Lead event ${event.id} (${event.name}) ignored: lead ${event.lead.leadId} has no view`;
+
+      // What staff wrote on a closed one does not reach this server.
+      if (event.name === 'closed') {
+        this.logger.error(message);
+      } else {
+        this.logger.warn(message);
+      }
+
       response.status(202);
 
       return { status: 'ignored' };

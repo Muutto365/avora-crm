@@ -76,6 +76,8 @@ export const CREATED_BY = {
 const MAXIMUM_NOTE_VALUE_LENGTH = 500;
 // Far above what the booking service takes, so a note is never cut short.
 const MAXIMUM_CLOSING_NOTE_LENGTH = 10_000;
+// A closing older than this is history: only its note and mark are written.
+const SETTLED_CLOSING_AGE_MILLISECONDS = 24 * 60 * 60 * 1000;
 
 // The company's business ID: a custom field of the workspace.
 const COMPANY_BUSINESS_ID_FIELD = 'businessId';
@@ -573,13 +575,16 @@ export class BookingCrmWriterService {
     }
 
     if (event.name === 'closed' && isDefined(view.closing)) {
-      // The same closing sent again as a new event: its stage is settled, and
-      // people may have moved the opportunity since.
-      const result = (await this.isClosingHandled(opportunityId, event, view.closing))
+      // An old closing, or the same one sent again as a new event: its stage is
+      // settled, and people may have moved, trashed or purged the opportunity
+      // since. An old one may have left no trace here to tell it by.
+      const isOld =
+        Date.now() - Date.parse(view.closing.closed_at) > SETTLED_CLOSING_AGE_MILLISECONDS;
+      const result = isOld || (await this.isClosingHandled(opportunityId, view.closing))
         ? { opportunityId, personId: null, created: false, stageApplied: false }
         : await this.writeLeadEvent(opportunityId, event, view);
 
-      await this.recordClosing(opportunityId, event, view, view.closing);
+      await this.recordClosing(opportunityId, event, view, view.closing, isOld);
 
       return result;
     }
@@ -627,14 +632,12 @@ export class BookingCrmWriterService {
     return result;
   }
 
-  // Whether an earlier event told of this closing. The time of a closing's own
+  // Whether an event told of this closing before. The time of a closing's own
   // event is the time of the closing, and its note carries it.
   private async isClosingHandled(
     opportunityId: string,
-    event: LeadEvent,
     closing: LeadClosing,
   ): Promise<boolean> {
-    const ownNoteId = stableId(`${event.lead.reference}#${event.id}`);
     const targets = await this.workspaceOrmManager
       .getRepository(NoteTargetWorkspaceEntity, { shouldBypassPermissionChecks: true })
       .find({
@@ -644,15 +647,13 @@ export class BookingCrmWriterService {
       });
 
     return targets.some((target) => {
-      const { noteId, note } = target as {
-        noteId?: string | null;
+      const { note } = target as {
         note?: { title?: string | null; bodyV2?: { markdown?: unknown } | null } | null;
       };
       const markdown = note?.bodyV2?.markdown;
       const at = typeof markdown === 'string' ? /^At: (.+)$/m.exec(markdown)?.[1] : undefined;
 
       return (
-        noteId !== ownNoteId &&
         note?.title === NOTE_TITLE_FOR_LEAD_EVENT.closed &&
         isDefined(at) &&
         Date.parse(at) === Date.parse(closing.closed_at)
@@ -670,6 +671,7 @@ export class BookingCrmWriterService {
     event: LeadEvent,
     view: LeadView,
     closing: LeadClosing,
+    isOld: boolean,
   ): Promise<void> {
     if (!hasText(closing.note) && !closing.do_not_contact) {
       return;
@@ -683,7 +685,9 @@ export class BookingCrmWriterService {
 
     const opportunity = await this.findOpportunity(opportunityId);
 
-    if (!isDefined(opportunity)) {
+    // An old closing makes no opportunity: the lead never had one, or a person
+    // purged it.
+    if (!isDefined(opportunity) && !isOld) {
       throw new Error('The opportunity went away while its closing was being written');
     }
 
@@ -691,7 +695,7 @@ export class BookingCrmWriterService {
     // somebody else the contact. Also from the trash: a person restored later
     // still asked not to be contacted.
     const people = [
-      isDefined(opportunity.pointOfContactId)
+      isDefined(opportunity?.pointOfContactId)
         ? await this.people().findOne({
             where: { id: opportunity.pointOfContactId },
             withDeleted: true,
@@ -702,11 +706,23 @@ export class BookingCrmWriterService {
     const mark = closing.do_not_contact
       ? await this.markDoNotContact([...new Set(people.map(({ id }) => id))])
       : undefined;
-    // On a trashed opportunity nobody would see the note: it is on the contact
-    // too, where there is one.
-    const personId = isDefined(opportunity.deletedAt)
-      ? people.find(({ deletedAt }) => !isDefined(deletedAt))?.id
-      : undefined;
+    const isVisible = isDefined(opportunity) && !isDefined(opportunity.deletedAt);
+    const liveContact = people.find(({ deletedAt }) => !isDefined(deletedAt));
+    // Without an opportunity people see, the note is on the contact too; with
+    // none at all, on a trashed contact rather than nowhere.
+    const contact = isVisible
+      ? undefined
+      : (liveContact ?? (isDefined(opportunity) ? undefined : people[0]));
+
+    if (!isVisible && !isDefined(liveContact)) {
+      this.logger.warn(
+        `Lead event ${event.id}: the closing of lead ${event.lead.leadId} is on no record people see (opportunity ${opportunityId})`,
+      );
+    }
+
+    if (!isDefined(opportunity) && !isDefined(contact)) {
+      return;
+    }
 
     // Both or neither: a note without its record would count as written.
     await this.workspaceOrmManager.runInWorkspaceTransaction(async (transactionScope) => {
@@ -714,25 +730,29 @@ export class BookingCrmWriterService {
         shouldBypassPermissionChecks: true,
       });
 
-      await this.addNote(
-        {
-          noteId,
-          opportunityId,
-          noteTitle: CLOSING_NOTE_TITLE,
-          noteBody: () => closingNoteBody(closing, mark),
-        },
-        undefined,
-        {
-          notes: transactionScope.getRepository<NoteWorkspaceEntity>('note', {
-            shouldBypassPermissionChecks: true,
-          }),
-          noteTargets,
-        },
-      );
+      await transactionScope
+        .getRepository<NoteWorkspaceEntity>('note', { shouldBypassPermissionChecks: true })
+        .insert(
+          {
+            id: noteId,
+            title: CLOSING_NOTE_TITLE,
+            bodyV2: { blocknote: null, markdown: closingNoteBody(closing, mark) },
+            position: 0,
+            createdBy: CREATED_BY,
+          },
+          { onConflictDoNothing: true },
+        );
 
-      if (isDefined(personId)) {
+      if (isDefined(opportunity)) {
         await noteTargets.insert(
-          { id: stableId(`${noteId}#person`), noteId, targetPersonId: personId },
+          { id: stableId(`${noteId}#target`), noteId, targetOpportunityId: opportunityId },
+          { onConflictDoNothing: true },
+        );
+      }
+
+      if (isDefined(contact)) {
+        await noteTargets.insert(
+          { id: stableId(`${noteId}#person`), noteId, targetPersonId: contact.id },
           { onConflictDoNothing: true },
         );
       }
@@ -1344,7 +1364,7 @@ export class BookingCrmWriterService {
   }
 
   private async addNote(
-    write: Pick<OpportunityWrite, 'noteId' | 'opportunityId' | 'noteTitle' | 'noteBody'>,
+    write: OpportunityWrite,
     stageLine: string | undefined,
     repositories: {
       notes: Pick<WorkspaceRepository<NoteWorkspaceEntity>, 'insert'>;

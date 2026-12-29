@@ -1,5 +1,7 @@
 import { Readable } from 'stream';
 
+import { Logger } from '@nestjs/common';
+
 import { type Request, type Response } from 'express';
 import { type Repository } from 'typeorm';
 
@@ -356,11 +358,16 @@ describe('BookingEventsController and leads', () => {
         reason: 'x',
       };
       const { controller, response, writeLead } = setUp({ leadViewResult });
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
       const body = { ...leadEventBody(), type: `com.example.booking.lead.${name}` };
 
       expect(await controller.receive(request(body), response)).toEqual({ status: 'ignored' });
       expect(response.status).toHaveBeenCalledWith(202);
       expect(writeLead).not.toHaveBeenCalled();
+      expect(error.mock.calls.flat()).toEqual(
+        name === 'closed' ? [expect.stringContaining(LEAD_ID)] : [],
+      );
+      error.mockRestore();
       await expect(controller.receive(request(leadEventBody()), response)).rejects.toMatchObject({
         status: 422,
       });
@@ -400,6 +407,18 @@ describe('BookingEventsController and leads', () => {
     await expect(controller.receive(request(leadEventBody()), response)).resolves.toEqual({ status: 'ignored' });
     expect(response.status).toHaveBeenCalledWith(202);
     expect(readLead).not.toHaveBeenCalled();
+  });
+
+  it('has a closed lead sent again while no lead prefix is configured', async () => {
+    const { controller, response, readLead } = setUp({ leadTypePrefix: null });
+    const closed = { ...leadEventBody(), type: 'com.example.booking.lead.closed' };
+
+    await expect(controller.receive(request(closed), response)).rejects.toMatchObject({ status: 503 });
+    expect(readLead).not.toHaveBeenCalled();
+    // Another service's event is not this server's to act on.
+    await expect(
+      controller.receive(request({ ...closed, source: 'https://other.example.test' }), response),
+    ).resolves.toEqual({ status: 'ignored' });
   });
 });
 

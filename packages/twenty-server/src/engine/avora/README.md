@@ -87,7 +87,8 @@ Directories:
       note and a later closing makes its own. The text is quoted line by line:
       its line breaks stay, and no line of it can pass for one of the data
       lines above. It is written on a trashed opportunity too, and on its
-      contact then, where somebody sees it;
+      contact then, where somebody sees it. A closing more than 24 hours old
+      gets only this note and the mark below;
     - `doNotContact` on the opportunity's contact (and on the lead's own
       customer, when people made somebody else the contact), when the closing
       says the customer asked for it; the closing note says so. It is only ever

@@ -159,6 +159,8 @@ export type ParsedEvent =
   | { kind: 'booking'; event: BookingEvent }
   | { kind: 'lead'; event: LeadEvent }
   | { kind: 'ignored'; reason: string; type?: string }
+  // A closed lead, on a server with no lead event prefix.
+  | { kind: 'not_configured' }
   | { kind: 'invalid'; reason: string };
 
 const UUID_PATTERN =
@@ -312,6 +314,12 @@ export const parseBookingEvent = (
 
   if (isDefined(leadTypePrefix) && type.startsWith(leadTypePrefix)) {
     return parseLeadEvent(id, type, type.slice(leadTypePrefix.length), subject, tenantid, data);
+  }
+
+  // Not dropped as other lead events are: the sender takes a delivered closing
+  // for written.
+  if (!isDefined(leadTypePrefix) && type.endsWith('.lead.closed')) {
+    return { kind: 'not_configured' };
   }
 
   if (!type.startsWith(typePrefix)) {

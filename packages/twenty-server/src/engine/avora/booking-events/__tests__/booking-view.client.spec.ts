@@ -447,6 +447,17 @@ describe('leads', () => {
     expect(parseLeadView(leadBody())).not.toHaveProperty('closing');
     expect(parseLeadView(leadBody({ closing: { ...closing, closed_at: 'soon' } }))).toBeUndefined();
     expect(parseLeadView(leadBody({ closing: 'lost' }))).toBeUndefined();
+    expect(parseLeadView(leadBody({ closing: { ...closing, note: null } }))?.closing?.note).toBeNull();
+
+    for (const malformed of [
+      { do_not_contact: undefined },
+      { do_not_contact: null },
+      { do_not_contact: 'true' },
+      { note: undefined },
+      { note: 7 },
+    ]) {
+      expect(parseLeadView(leadBody({ closing: { ...closing, ...malformed } }))).toBeUndefined();
+    }
   });
 
   it('reads marketing consent only as the booking service states it', () => {
