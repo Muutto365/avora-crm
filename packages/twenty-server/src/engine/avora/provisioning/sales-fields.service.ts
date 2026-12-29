@@ -15,7 +15,7 @@ import { WorkspaceCacheService } from 'src/engine/workspace-cache/services/works
 
 type SalesField = Pick<
   CreateFieldInput,
-  'name' | 'label' | 'type' | 'icon' | 'isUnique'
+  'name' | 'label' | 'type' | 'icon' | 'isUnique' | 'defaultValue'
 > & {
   options?: readonly { value: string; label: string; color: string }[];
 };
@@ -26,6 +26,10 @@ const LAST_CONTACTED_AT: SalesField = {
   type: FieldMetadataType.DATE_TIME,
   icon: 'IconClock',
 };
+
+// The customer asked not to be contacted. Set by a person, or by booking when
+// a lead is closed that way; cleared by a person only.
+export const PERSON_DO_NOT_CONTACT_FIELD = 'doNotContact';
 
 // The fields the sales service writes, which upstream's data model does not
 // have. The names and values are its contract ("What the CRM must have" in
@@ -97,6 +101,13 @@ export const SALES_FIELDS: Record<'company' | 'person', SalesField[]> = {
       label: 'City',
       type: FieldMetadataType.TEXT,
       icon: 'IconMap',
+    },
+    {
+      name: PERSON_DO_NOT_CONTACT_FIELD,
+      label: 'Do not contact',
+      type: FieldMetadataType.BOOLEAN,
+      icon: 'IconPhoneOff',
+      defaultValue: false,
     },
   ],
 };

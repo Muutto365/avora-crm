@@ -390,6 +390,9 @@ export const NOTE_TITLE_FOR_LEAD_EVENT: Record<LeadEventName, string> = {
   reopened: 'Lead reopened',
 };
 
+// What staff wrote when they closed a lead, on a note of its own.
+export const CLOSING_NOTE_TITLE = 'Closing note';
+
 // A business request needs a person to contact the business and arrange the
 // inspection: a stage the pipeline already uses for work waiting on a call.
 export const BUSINESS_REQUEST_OPEN_STAGE = 'FOLLOW_UP';

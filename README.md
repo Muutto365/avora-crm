@@ -99,6 +99,9 @@ its contact and timeline notes for each booking
   with the event; no other event moves the opportunity of a closed lead.
   Either event for a lead that has no view is acknowledged and dropped, with a
   warning in the log.
+- **Closing notes.** The note staff wrote is read from the lead's view when the
+  `closed` event is processed. If the lead was opened again before that, the
+  view no longer has it: a warning is logged and no closing note is written.
 - **What a trashed lead opportunity loses.** A booking whose lead's
   opportunity is in the trash gets its own opportunity: the lead's history
   stays in the trashed record and is not carried over, and restoring the

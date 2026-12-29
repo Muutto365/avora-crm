@@ -4,7 +4,6 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AvoraBookingEventsModule } from 'src/engine/avora/booking-events/booking-events.module';
 import { AvoraProvisioningController } from 'src/engine/avora/provisioning/avora-provisioning.controller';
 import { AvoraProvisioningService } from 'src/engine/avora/provisioning/avora-provisioning.service';
-import { SalesFieldsService } from 'src/engine/avora/provisioning/sales-fields.service';
 import { CoreEntityCacheModule } from 'src/engine/core-entity-cache/core-entity-cache.module';
 import { ApplicationModule } from 'src/engine/core-modules/application/application.module';
 import { UserWorkspaceModule } from 'src/engine/core-modules/user-workspace/user-workspace.module';
@@ -27,6 +26,6 @@ import { WorkspaceCacheModule } from 'src/engine/workspace-cache/workspace-cache
     FieldMetadataModule,
   ],
   controllers: [AvoraProvisioningController],
-  providers: [AvoraProvisioningService, SalesFieldsService],
+  providers: [AvoraProvisioningService],
 })
 export class AvoraProvisioningModule {}

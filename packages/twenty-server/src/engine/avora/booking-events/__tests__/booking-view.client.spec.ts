@@ -430,6 +430,25 @@ describe('leads', () => {
     expect(parseLeadView(leadBody({ move_date: '2026-02-31' }))).toBeUndefined();
   });
 
+  it('reads how a lead was closed, and nothing from a service that does not say', () => {
+    const closing = {
+      outcome: 'lost',
+      note: 'Went elsewhere\nAsked twice',
+      closed_at: '2026-12-29T12:00:00.123456+02:00',
+      do_not_contact: true,
+    };
+
+    expect(parseLeadView(leadBody({ closing }))?.closing).toEqual({
+      note: closing.note,
+      closed_at: '2026-12-29T10:00:00.123Z',
+      do_not_contact: true,
+    });
+    expect(parseLeadView(leadBody({ closing: null }))?.closing).toBeNull();
+    expect(parseLeadView(leadBody())).not.toHaveProperty('closing');
+    expect(parseLeadView(leadBody({ closing: { ...closing, closed_at: 'soon' } }))).toBeUndefined();
+    expect(parseLeadView(leadBody({ closing: 'lost' }))).toBeUndefined();
+  });
+
   it('reads marketing consent only as the booking service states it', () => {
     for (const state of ['granted', 'denied', 'not_asked']) {
       expect(parseLeadView(leadBody({ marketing_consent: state }))?.marketing_consent).toBe(state);

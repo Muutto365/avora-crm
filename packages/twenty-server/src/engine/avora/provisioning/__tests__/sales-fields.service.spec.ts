@@ -94,6 +94,9 @@ describe('SalesFieldsService', () => {
     expect(field(COMPANY_ID, 'lastContactedAt')).toHaveLength(1);
     expect(field(PERSON_ID, 'lastContactedAt')).toHaveLength(1);
     expect(field(COMPANY_ID, 'sidosActorId')[0].isUnique).toBe(true);
+    expect(field(PERSON_ID, 'doNotContact')).toEqual([
+      expect.objectContaining({ type: FieldMetadataType.BOOLEAN, defaultValue: false }),
+    ]);
     expect(
       field(COMPANY_ID, 'prospectStage')[0].options?.map(({ value }) => value),
     ).toEqual([

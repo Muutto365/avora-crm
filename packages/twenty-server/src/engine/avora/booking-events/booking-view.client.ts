@@ -53,6 +53,15 @@ export type BookingView = {
   lead: string | null;
 };
 
+// How a person closed a lead. The note lives on the customer's record here;
+// the event that reports the closing never carries it.
+export type LeadClosing = {
+  note: string | null;
+  closed_at: string;
+  // The customer asked not to be contacted.
+  do_not_contact: boolean;
+};
+
 // The same contact and sales summary for a lead, before any booking exists.
 // A business removal request (kind `b2b_request`) adds its company, the
 // price range and the inspection the business asked for.
@@ -76,6 +85,8 @@ export type LeadView = {
   company: { name: string | null; business_id: string | null } | null;
   price_range: { low: string; high: string; currency: string; vat_included: boolean } | null;
   inspection: { date: string; window: string | null } | null;
+  // null: the lead is not closed. Absent: a booking service that does not say.
+  closing?: LeadClosing | null;
 };
 
 type FailedRead =
@@ -420,6 +431,24 @@ const routeOrNull = (value: unknown) =>
     ? { from_city: stringOrNull(value.from_city), to_city: stringOrNull(value.to_city) }
     : null;
 
+// undefined: the closing is malformed.
+const parseClosing = (value: unknown): LeadClosing | undefined => {
+  if (
+    !isRecord(value) ||
+    typeof value.closed_at !== 'string' ||
+    Number.isNaN(Date.parse(value.closed_at))
+  ) {
+    return undefined;
+  }
+
+  return {
+    note: stringOrNull(value.note),
+    // One spelling of the time: it identifies the closing.
+    closed_at: new Date(value.closed_at).toISOString(),
+    do_not_contact: value.do_not_contact === true,
+  };
+};
+
 // undefined: the view is malformed.
 export const parseLeadView = (body: unknown): LeadView | undefined => {
   if (!isRecord(body) || parseLeadReference(body.lead) === undefined) {
@@ -437,6 +466,15 @@ export const parseLeadView = (body: unknown): LeadView | undefined => {
   const inspection = isRecord(body.inspection) ? body.inspection : undefined;
 
   if (inspection !== undefined && !isCalendarDate(inspection.date)) {
+    return undefined;
+  }
+
+  // Refused whole, as a malformed date is: dropped quietly, it could lose a
+  // customer's request not to be contacted.
+  const hasClosing = isDefined(body.closing);
+  const closing = hasClosing ? parseClosing(body.closing) : undefined;
+
+  if (hasClosing && closing === undefined) {
     return undefined;
   }
 
@@ -495,6 +533,7 @@ export const parseLeadView = (body: unknown): LeadView | undefined => {
       inspection !== undefined
         ? { date: inspection.date as string, window: stringOrNull(inspection.window) }
         : null,
+    ...(body.closing === undefined ? {} : { closing: closing ?? null }),
   };
 };
 

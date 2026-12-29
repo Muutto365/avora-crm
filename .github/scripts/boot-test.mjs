@@ -480,6 +480,15 @@ const salesFieldsChecks = async () => {
     stored?.lastContactedAt === contactedAt && stored?.city === 'Tampere',
     stored,
   );
+  const readMark = async () =>
+    (await request(`/rest/people/${personId}`, { method: 'GET', token })).json?.data?.person?.doNotContact;
+  check('a new person may be contacted', stored?.doNotContact === false, stored);
+  await request(`/rest/people/${personId}`, { method: 'PATCH', body: { doNotContact: true }, token });
+  const marked = await readMark();
+  check('a person is marked not to be contacted', marked === true, marked);
+  await request(`/rest/people/${personId}`, { method: 'PATCH', body: { doNotContact: false }, token });
+  const cleared = await readMark();
+  check('and the mark is cleared again', cleared === false, cleared);
 };
 
 // The booking stages: only for the tenant AVORA_BOOKING_VIEW_CLIENTS lists

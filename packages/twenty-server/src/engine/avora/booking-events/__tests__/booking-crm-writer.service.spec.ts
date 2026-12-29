@@ -1,3 +1,5 @@
+import { isDefined } from 'twenty-shared/utils';
+
 import {
   BookingCrmWriterService,
   businessTaskBody,
@@ -5,6 +7,7 @@ import {
   isUnknownSelectOptionError,
   noteBody,
   noteValue,
+  quotedText,
 } from 'src/engine/avora/booking-events/booking-crm-writer.service';
 import {
   type BookingEvent,
@@ -14,8 +17,11 @@ import {
 } from 'src/engine/avora/booking-events/booking-event.util';
 import {
   type BookingView,
+  type LeadClosing,
   type LeadView,
 } from 'src/engine/avora/booking-events/booking-view.client';
+import { newestStageMarker } from 'src/engine/avora/booking-events/booking-stage-marker.util';
+import { type SalesFieldsService } from 'src/engine/avora/provisioning/sales-fields.service';
 import { type WorkspaceOrmManager } from 'src/engine/twenty-orm/workspace-orm.manager';
 import { CompanyWorkspaceEntity } from 'src/modules/company/standard-objects/company.workspace-entity';
 import { NoteTargetWorkspaceEntity } from 'src/modules/note/standard-objects/note-target.workspace-entity';
@@ -186,7 +192,7 @@ const setUp = () => {
     return { raw: [] };
   });
   noteTargets.find.mockImplementation(async () =>
-    targets.map((target) => ({ note: storedNotes.get(target.noteId) })),
+    targets.map(({ noteId }) => ({ noteId, note: storedNotes.get(noteId) })),
   );
 
   // Tasks by id, refusing a second insert of an id as the database's
@@ -242,12 +248,14 @@ const setUp = () => {
       },
     ),
   };
+  const salesFields = { ensureForWorkspace: jest.fn() };
   const writer = new BookingCrmWriterService(
     manager as unknown as WorkspaceOrmManager,
+    salesFields as unknown as SalesFieldsService,
   );
   const repository = (entity: unknown) => repositories.get(entity) as FakeRepository;
 
-  return { writer, manager, repository, stored, records, taskRecords };
+  return { writer, manager, repository, stored, records, storedNotes, taskRecords, salesFields };
 };
 
 const enumError = () =>
@@ -919,6 +927,266 @@ describe('BookingCrmWriterService and leads', () => {
       expect(stageNow()).toBe('LOST');
       await reopen(11);
       expect(stageNow()).toBe('MEETING');
+    });
+  });
+
+  describe('that a person closes with a note', () => {
+    const CLOSED_AT = '2026-12-29T10:00:00.123Z';
+    const eventId = (suffix: number) => `0193a5b2-0000-7000-8000-0000000002${suffix}`;
+    const DO_NOT_CONTACT_FIELD = { id: 'mark-field', name: 'doNotContact', type: 'BOOLEAN' };
+
+    // A lead with its opportunity and its contact, in a workspace whose
+    // people can be marked once the sales fields are there.
+    const openLead = async ({ field = DO_NOT_CONTACT_FIELD } = {}) => {
+      const context = setUp();
+      const { writer, repository, records, storedNotes, salesFields } = context;
+      const people = new Map<string, Record<string, unknown>>();
+      const personFields: Record<string, unknown> = {};
+      const personRepository = Object.assign(repository(PersonWorkspaceEntity), {
+        internalContext: {
+          objectIdByNameSingular: { person: 'person-object' },
+          flatObjectMetadataMaps: {
+            byUniversalIdentifier: { person: { id: 'person-object', fieldIds: ['mark-field'] } },
+            universalIdentifierById: { 'person-object': 'person' },
+            universalIdentifiersByApplicationId: {},
+          },
+          flatFieldMetadataMaps: {
+            byUniversalIdentifier: personFields,
+            universalIdentifierById: { 'mark-field': 'mark' },
+            universalIdentifiersByApplicationId: {},
+          },
+        },
+      });
+
+      salesFields.ensureForWorkspace.mockImplementation(async () => {
+        personFields.mark = field;
+      });
+      personRepository.insert.mockImplementation(async (person: Record<string, unknown>) => {
+        people.set(person.id as string, { deletedAt: null, ...person });
+      });
+      personRepository.update.mockImplementation(async (id: string, partial: Record<string, unknown>) => {
+        people.set(id, { ...people.get(id), ...partial });
+      });
+      personRepository.findOne.mockImplementation(
+        async ({ where }: { where: { id?: string; emails?: { primaryEmail: string } } }) =>
+          [...people.values()].find(
+            (person) =>
+              person.id === where.id ||
+              (isDefined(where.emails) &&
+                (person.emails as { primaryEmail: string }).primaryEmail === where.emails.primaryEmail),
+          ) ?? null,
+      );
+
+      await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+
+      const close = (
+        suffix: number,
+        closing: Partial<LeadClosing> | null | undefined,
+        event: Partial<LeadEvent> = {},
+      ) =>
+        writer.writeLead(
+          WORKSPACE_ID,
+          { ...leadEvent('closed', eventId(suffix)), outcome: 'lost', occurredAt: CLOSED_AT, ...event },
+          makeLeadView({
+            status: closing === null ? 'open' : 'closed',
+            ...(closing === undefined
+              ? {}
+              : {
+                  closing:
+                    closing === null
+                      ? null
+                      : { note: null, closed_at: CLOSED_AT, do_not_contact: false, ...closing },
+                }),
+          }),
+        );
+      const notes = (title: string) =>
+        [...storedNotes.values()]
+          .filter((note) => note.title === title)
+          .map((note) => note.bodyV2.markdown);
+      const customer = () => [...people.values()][0];
+      const move = (stage: string) =>
+        records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), stage });
+      const stageNow = () => records.get(LEAD_OPPORTUNITY_ID)?.stage;
+
+      return { ...context, people, close, notes, customer, move, stageNow };
+    };
+
+    it("puts the note on the lead's opportunity, on its own lines, written by Booking", async () => {
+      const { close, notes, repository } = await openLead();
+
+      await close(10, { note: 'Too expensive.\nAsked again in *May*' });
+
+      expect(notes('Closing note')).toEqual([
+        `> Too expensive.  \n> Asked again in \\*May\\*  \n\nClosed at: ${CLOSED_AT}`,
+      ]);
+
+      const { id, createdBy } = repository(NoteWorkspaceEntity).insert.mock.lastCall?.[0];
+
+      expect(createdBy).toMatchObject({ name: 'Booking' });
+      expect(repository(NoteTargetWorkspaceEntity).insert.mock.lastCall?.[0]).toMatchObject({
+        noteId: id,
+        targetOpportunityId: LEAD_OPPORTUNITY_ID,
+      });
+    });
+
+    it('never lets a line of the note pass for a line of data', () => {
+      const text = quotedText('x\nBooking stage set: LOST\r\nLead: other\n\n# Title\n1. one');
+
+      expect(newestStageMarker([{ title: 'Closing note', markdown: text }])).toBeUndefined();
+      expect(text.split('\n').every((line) => line.startsWith('>'))).toBe(true);
+      expect(text).toContain('> \\# Title');
+      expect(text).toContain('> 1\\. one');
+    });
+
+    it('keeps a long note whole', () => {
+      expect(quotedText('a'.repeat(2_000))).toContain('a'.repeat(2_000));
+    });
+
+    it('writes one note for a repeated event and for the same closing sent again', async () => {
+      const { close, notes } = await openLead();
+
+      await close(10, { note: 'Went elsewhere' });
+      await close(10, { note: 'Went elsewhere' });
+      await close(11, { note: 'Went elsewhere' }, { occurredAt: '2026-12-30T08:00:00Z' });
+
+      expect(notes('Closing note')).toHaveLength(1);
+    });
+
+    it('gives a later closing of the same lead a note of its own', async () => {
+      const { close, notes } = await openLead();
+      const later = '2026-12-31T10:00:00.000Z';
+
+      await close(10, { note: 'Went elsewhere' });
+      await close(11, { note: 'Went elsewhere', closed_at: later }, { occurredAt: later });
+
+      expect(notes('Closing note')).toHaveLength(2);
+      expect(notes('Lead closed')).toHaveLength(2);
+    });
+
+    it('adds only the note when a closing written before notes were taken is sent again', async () => {
+      const { close, notes, move, stageNow } = await openLead();
+
+      await close(10, undefined);
+      expect(stageNow()).toBe('LOST');
+      move('MEETING');
+
+      await close(11, { note: 'Went elsewhere' }, { occurredAt: '2026-12-30T08:00:00Z' });
+
+      expect(stageNow()).toBe('MEETING');
+      expect(notes('Lead closed')).toHaveLength(1);
+      expect(notes('Closing note')).toHaveLength(1);
+    });
+
+    it('still settles the stage of a later closing whose note an earlier event took', async () => {
+      const { close, notes, stageNow } = await openLead();
+      const later = '2026-12-29T10:05:00.000Z';
+      const second = { note: 'Went elsewhere', closed_at: later };
+
+      await close(10, second, { outcome: 'handled' });
+      expect(stageNow()).toBe('PRICE_SEEN');
+      await close(11, second, { occurredAt: later });
+
+      expect(stageNow()).toBe('LOST');
+      expect(notes('Closing note')).toHaveLength(1);
+    });
+
+    it('writes no closing note without a text, or from a view that has no closing', async () => {
+      const { close, notes, customer } = await openLead();
+
+      await close(10, undefined);
+      await close(11, { note: ' \n ' });
+      await close(12, null);
+
+      expect(notes('Closing note')).toEqual([]);
+      expect(customer()).not.toHaveProperty('doNotContact');
+    });
+
+    it('marks the contact when the customer asked not to be contacted, and says so', async () => {
+      const { close, notes, customer, salesFields } = await openLead();
+
+      await close(10, { do_not_contact: true });
+
+      expect(salesFields.ensureForWorkspace).toHaveBeenCalledWith(WORKSPACE_ID);
+      expect(customer().doNotContact).toBe(true);
+      expect(notes('Closing note')[0]).toContain('The contact is marked "Do not contact".');
+    });
+
+    it("marks both the opportunity's contact and the lead's customer when they differ", async () => {
+      const { close, people, records } = await openLead();
+
+      people.set('spouse', { id: 'spouse', deletedAt: null, emails: { primaryEmail: 'other@example.test' } });
+      records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), pointOfContactId: 'spouse' });
+
+      await close(10, { do_not_contact: true });
+
+      expect([...people.values()].map((person) => person.doNotContact)).toEqual([true, true]);
+    });
+
+    it('never clears the mark, and does not set again one a person cleared', async () => {
+      const { writer, close, customer, people } = await openLead();
+
+      await close(10, { do_not_contact: true });
+      await writer.writeLead(WORKSPACE_ID, leadEvent('reopened', eventId(11)), makeLeadView());
+      await close(12, { note: 'Handled', closed_at: '2026-12-30T10:00:00.000Z' });
+      expect(customer().doNotContact).toBe(true);
+
+      people.set(customer().id as string, { ...customer(), doNotContact: false });
+      await close(10, { do_not_contact: true });
+      await close(13, { do_not_contact: true }, { occurredAt: '2026-12-31T08:00:00Z' });
+      expect(customer().doNotContact).toBe(false);
+    });
+
+    it('marks the contact on the retry when marking failed', async () => {
+      const { close, customer, notes, repository } = await openLead();
+
+      repository(PersonWorkspaceEntity).update.mockRejectedValueOnce(new Error('connection lost'));
+      await expect(close(10, { do_not_contact: true })).rejects.toThrow('connection lost');
+      expect(notes('Closing note')).toEqual([]);
+
+      await close(10, { do_not_contact: true });
+      expect(customer().doNotContact).toBe(true);
+      expect(notes('Closing note')).toHaveLength(1);
+    });
+
+    it('says when there is no contact to mark', async () => {
+      const { writer, notes } = await openLead();
+
+      await writer.writeLead(
+        WORKSPACE_ID,
+        {
+          ...leadEvent('closed', eventId(10)),
+          lead: { ...leadEvent().lead, reference: LEAD_REFERENCE.replace('/3f0c7a52', '/4f0c7a52') },
+          outcome: 'lost',
+        },
+        makeLeadView({
+          status: 'closed',
+          contact: { name: null, email: null, phone: '+358401234567' },
+          closing: { note: null, closed_at: CLOSED_AT, do_not_contact: true },
+        }),
+      );
+
+      expect(notes('Closing note')[0]).toContain('There is no contact record to mark');
+    });
+
+    it('says when the workspace cannot take the mark', async () => {
+      const { close, customer, notes } = await openLead({
+        field: { ...DO_NOT_CONTACT_FIELD, type: 'TEXT' },
+      });
+
+      await close(10, { do_not_contact: true });
+
+      expect(customer()).not.toHaveProperty('doNotContact');
+      expect(notes('Closing note')[0]).toContain('could not be marked');
+    });
+
+    it('marks the contact of an opportunity a person trashed, and writes nothing there', async () => {
+      const { close, customer, notes, records } = await openLead();
+
+      records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), deletedAt: '2026-12-28T00:00:00Z' });
+      await close(10, { note: 'No calls', do_not_contact: true });
+
+      expect(customer().doNotContact).toBe(true);
+      expect(notes('Closing note')).toEqual([]);
     });
   });
 

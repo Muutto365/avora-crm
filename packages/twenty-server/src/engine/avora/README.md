@@ -80,7 +80,17 @@ Directories:
       Invisible characters (controls, bidirectional and zero-width) are
       stripped there and from the customer's name; bare URLs are not
       turned into links. An admin link is kept only on an allowed host with
-      no credentials. No analytics session id is stored.
+      no credentials. No analytics session id is stored;
+    - when a lead is closed and its view says how (`closing`), what staff
+      wrote, as a note of its own ("Closing note"). Its id comes from the lead
+      and the time of the closing, so a closing sent again makes no second
+      note and a later closing makes its own. The text is quoted line by line:
+      its line breaks stay, and no line of it can pass for one of the data
+      lines above;
+    - `doNotContact` on the opportunity's contact (and on the lead's own
+      customer, when people made somebody else the contact), when the closing
+      says the customer asked for it; the closing note says so. It is only ever
+      set here, once per closing: a person clears it.
   - **Known limit:** two events of one booking processed at the same time
     read the booking's view separately, so the later write may carry the
     earlier view. The next status change corrects it.
@@ -98,7 +108,7 @@ Directories:
   Every `PUT` for an active workspace also adds the company and person fields
   the sales service writes, where the workspace lacks them
   (`provisioning/sales-fields.service.ts`: sales status, source, last
-  contacted and the rest). A field that is there is left as people have it,
+  contacted, do not contact and the rest). A field that is there is left as people have it,
   apart from select values it lacks; one of another type is reported in the
   log and never changed.
 
