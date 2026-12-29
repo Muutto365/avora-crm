@@ -86,7 +86,8 @@ Directories:
       and the time of the closing, so a closing sent again makes no second
       note and a later closing makes its own. The text is quoted line by line:
       its line breaks stay, and no line of it can pass for one of the data
-      lines above;
+      lines above. It is written on a trashed opportunity too, and on its
+      contact then, where somebody sees it;
     - `doNotContact` on the opportunity's contact (and on the lead's own
       customer, when people made somebody else the contact), when the closing
       says the customer asked for it; the closing note says so. It is only ever
@@ -94,7 +95,7 @@ Directories:
   - **Known limit:** two events of one booking processed at the same time
     read the booking's view separately, so the later write may carry the
     earlier view. The next status change corrects it.
-  - An opportunity a person deleted is left alone.
+  - An opportunity a person deleted is left alone, apart from closing notes.
   - **Answers:** 200 written, 202 an event it does not act on, 400
     malformed, 401 or 403 the caller, 404 no workspace for the tenant, 413
     too large, 422 final (with a code), 503 try again.

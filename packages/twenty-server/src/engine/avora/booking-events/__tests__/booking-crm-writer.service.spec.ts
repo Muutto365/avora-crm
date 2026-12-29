@@ -941,7 +941,7 @@ describe('BookingCrmWriterService and leads', () => {
       const context = setUp();
       const { writer, repository, records, storedNotes, salesFields } = context;
       const people = new Map<string, Record<string, unknown>>();
-      const personFields: Record<string, unknown> = {};
+      let personFields: Record<string, unknown> = {};
       const personRepository = Object.assign(repository(PersonWorkspaceEntity), {
         internalContext: {
           objectIdByNameSingular: { person: 'person-object' },
@@ -950,22 +950,27 @@ describe('BookingCrmWriterService and leads', () => {
             universalIdentifierById: { 'person-object': 'person' },
             universalIdentifiersByApplicationId: {},
           },
-          flatFieldMetadataMaps: {
-            byUniversalIdentifier: personFields,
-            universalIdentifierById: { 'mark-field': 'mark' },
-            universalIdentifiersByApplicationId: {},
+          // A new snapshot each time, as after a change of the metadata.
+          get flatFieldMetadataMaps() {
+            return {
+              byUniversalIdentifier: personFields,
+              universalIdentifierById: { 'mark-field': 'mark' },
+              universalIdentifiersByApplicationId: {},
+            };
           },
         },
       });
 
       salesFields.ensureForWorkspace.mockImplementation(async () => {
-        personFields.mark = field;
+        personFields = { mark: field };
       });
       personRepository.insert.mockImplementation(async (person: Record<string, unknown>) => {
         people.set(person.id as string, { deletedAt: null, ...person });
       });
       personRepository.update.mockImplementation(async (id: string, partial: Record<string, unknown>) => {
         people.set(id, { ...people.get(id), ...partial });
+
+        return { affected: 1 };
       });
       personRepository.findOne.mockImplementation(
         async ({ where }: { where: { id?: string; emails?: { primaryEmail: string } } }) =>
@@ -1179,14 +1184,78 @@ describe('BookingCrmWriterService and leads', () => {
       expect(notes('Closing note')[0]).toContain('could not be marked');
     });
 
-    it('marks the contact of an opportunity a person trashed, and writes nothing there', async () => {
-      const { close, customer, notes, records } = await openLead();
+    const trash = (records: Map<string, Record<string, unknown>>) =>
+      records.set(LEAD_OPPORTUNITY_ID, {
+        ...records.get(LEAD_OPPORTUNITY_ID),
+        deletedAt: '2026-12-28T00:00:00Z',
+      });
+    const targetsOf = (repository: (entity: unknown) => FakeRepository, from: number) =>
+      repository(NoteTargetWorkspaceEntity).insert.mock.calls
+        .slice(from)
+        .map(([{ targetOpportunityId, targetPersonId }]) => targetOpportunityId ?? targetPersonId);
 
-      records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), deletedAt: '2026-12-28T00:00:00Z' });
+    it('keeps the note of a trashed opportunity on the contact too, and marks the contact', async () => {
+      const { close, customer, notes, records, repository, stageNow } = await openLead();
+      const before = repository(NoteTargetWorkspaceEntity).insert.mock.calls.length;
+
+      trash(records);
       await close(10, { note: 'No calls', do_not_contact: true });
 
       expect(customer().doNotContact).toBe(true);
-      expect(notes('Closing note')).toEqual([]);
+      expect(notes('Closing note')).toHaveLength(1);
+      expect(notes('Lead closed')).toEqual([]);
+      expect(targetsOf(repository, before)).toEqual([LEAD_OPPORTUNITY_ID, customer().id]);
+      expect(stageNow()).toBe('PRICE_SEEN');
+      expect(records.get(LEAD_OPPORTUNITY_ID)?.deletedAt).not.toBeNull();
+    });
+
+    it('marks a trashed contact, and leaves it in the trash', async () => {
+      const { close, customer, people, records, repository } = await openLead();
+      const before = repository(NoteTargetWorkspaceEntity).insert.mock.calls.length;
+
+      people.set(customer().id as string, { ...customer(), deletedAt: '2026-12-28T00:00:00Z' });
+      trash(records);
+      await close(10, { note: 'No calls', do_not_contact: true });
+
+      expect(customer()).toMatchObject({ doNotContact: true, deletedAt: '2026-12-28T00:00:00Z' });
+      expect(targetsOf(repository, before)).toEqual([LEAD_OPPORTUNITY_ID]);
+    });
+
+    it('gives a lead it has no record of its opportunity, contact, mark and note', async () => {
+      const { close, customer, notes, people, records, storedNotes, stageNow } = await openLead();
+
+      records.clear();
+      people.clear();
+      storedNotes.clear();
+      await close(10, { note: 'No calls', do_not_contact: true });
+
+      expect(stageNow()).toBe('LOST');
+      expect(customer().doNotContact).toBe(true);
+      expect(notes('Closing note')).toHaveLength(1);
+    });
+
+    it('fails, so the event comes again, while anything is still to be written', async () => {
+      const { close, customer, manager, repository, salesFields } = await openLead();
+      const people = repository(PersonWorkspaceEntity);
+
+      salesFields.ensureForWorkspace.mockRejectedValueOnce(new Error('no field yet'));
+      await expect(close(10, { do_not_contact: true })).rejects.toThrow('no field yet');
+
+      salesFields.ensureForWorkspace.mockResolvedValueOnce(undefined);
+      await expect(close(10, { do_not_contact: true })).rejects.toThrow('is not there yet');
+
+      people.update.mockResolvedValueOnce({ affected: 0 });
+      await expect(close(10, { do_not_contact: true })).rejects.toThrow('could not be marked');
+
+      await close(10, { do_not_contact: true });
+      expect(customer().doNotContact).toBe(true);
+
+      const second = { note: 'x', closed_at: '2026-12-30T10:00:00.000Z' };
+      const transactions = manager.runInWorkspaceTransaction.mock.calls.length;
+
+      await close(11, second, { occurredAt: second.closed_at, outcome: 'handled' });
+      // The note and what it is attached to are one write.
+      expect(manager.runInWorkspaceTransaction.mock.calls.length).toBe(transactions + 1);
     });
   });
 

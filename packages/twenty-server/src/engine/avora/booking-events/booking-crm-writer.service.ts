@@ -586,7 +586,7 @@ export class BookingCrmWriterService {
 
     if (event.name === 'closed' && view.closing === null) {
       this.logger.warn(
-        `Lead event ${event.id}: the lead was opened again before its closing was read; no closing note`,
+        `Lead event ${event.id}: the booking service no longer has the closing; no closing note`,
       );
     }
 
@@ -663,7 +663,8 @@ export class BookingCrmWriterService {
   // What staff wrote when they closed the lead, once per closing whatever
   // event told of it. The note is written last: once it is there the closing
   // is done with, and a later event never marks a contact again that a person
-  // has cleared.
+  // has cleared. The booking service lets go of the closing once the event has
+  // succeeded, so whatever could not be written must fail here.
   private async recordClosing(
     opportunityId: string,
     event: LeadEvent,
@@ -681,59 +682,94 @@ export class BookingCrmWriterService {
     }
 
     const opportunity = await this.findOpportunity(opportunityId);
-    const mark = closing.do_not_contact
-      ? await this.markDoNotContact(opportunity?.pointOfContactId ?? null, view.contact.email)
-      : undefined;
 
-    // An opportunity a person trashed gets no notes; the contact is marked
-    // all the same.
-    if (!isDefined(opportunity) || isDefined(opportunity.deletedAt)) {
-      return;
+    if (!isDefined(opportunity)) {
+      throw new Error('The opportunity went away while its closing was being written');
     }
 
-    await this.addNote(
-      {
-        noteId,
-        opportunityId,
-        noteTitle: CLOSING_NOTE_TITLE,
-        noteBody: () => closingNoteBody(closing, mark),
-      },
-      undefined,
-    );
+    // The opportunity's contact, and the lead's own customer when people made
+    // somebody else the contact. Also from the trash: a person restored later
+    // still asked not to be contacted.
+    const people = [
+      isDefined(opportunity.pointOfContactId)
+        ? await this.people().findOne({
+            where: { id: opportunity.pointOfContactId },
+            withDeleted: true,
+          })
+        : null,
+      await this.findPersonByEmail(view.contact.email),
+    ].filter(isDefined);
+    const mark = closing.do_not_contact
+      ? await this.markDoNotContact([...new Set(people.map(({ id }) => id))])
+      : undefined;
+    // On a trashed opportunity nobody would see the note: it is on the contact
+    // too, where there is one.
+    const personId = isDefined(opportunity.deletedAt)
+      ? people.find(({ deletedAt }) => !isDefined(deletedAt))?.id
+      : undefined;
+
+    // Both or neither: a note without its record would count as written.
+    await this.workspaceOrmManager.runInWorkspaceTransaction(async (transactionScope) => {
+      const noteTargets = transactionScope.getRepository<NoteTargetWorkspaceEntity>('noteTarget', {
+        shouldBypassPermissionChecks: true,
+      });
+
+      await this.addNote(
+        {
+          noteId,
+          opportunityId,
+          noteTitle: CLOSING_NOTE_TITLE,
+          noteBody: () => closingNoteBody(closing, mark),
+        },
+        undefined,
+        {
+          notes: transactionScope.getRepository<NoteWorkspaceEntity>('note', {
+            shouldBypassPermissionChecks: true,
+          }),
+          noteTargets,
+        },
+      );
+
+      if (isDefined(personId)) {
+        await noteTargets.insert(
+          { id: stableId(`${noteId}#person`), noteId, targetPersonId: personId },
+          { onConflictDoNothing: true },
+        );
+      }
+    });
   }
 
-  // Marks the opportunity's contact, and the lead's own customer when people
-  // made somebody else the contact. Only ever sets the mark: a person clears it.
-  private async markDoNotContact(
-    pointOfContactId: string | null,
-    email: string | null,
-  ): Promise<DoNotContactMark> {
-    const personRepository = this.people();
-    const pointOfContact = isDefined(pointOfContactId)
-      ? await personRepository.findOne({ where: { id: pointOfContactId } })
-      : null;
-    const customer = await this.findPersonByEmail(email);
-    const people = [pointOfContact, customer]
-      .filter(isDefined)
-      .filter(({ deletedAt }) => !isDefined(deletedAt));
-
-    if (people.length === 0) {
+  // Only ever sets the mark: a person clears it.
+  private async markDoNotContact(personIds: string[]): Promise<DoNotContactMark> {
+    if (personIds.length === 0) {
       return 'no_contact';
     }
 
-    if (
-      this.fieldType(personRepository, 'person', PERSON_DO_NOT_CONTACT_FIELD) !==
-      FieldMetadataType.BOOLEAN
-    ) {
+    const personRepository = this.people();
+    const type = this.fieldType(personRepository, 'person', PERSON_DO_NOT_CONTACT_FIELD);
+
+    // It was added a moment ago: the metadata read here is older. Tried again.
+    if (!isDefined(type)) {
+      throw new Error(`person.${PERSON_DO_NOT_CONTACT_FIELD} is not there yet`);
+    }
+
+    // Trying again would not help: a person has to settle the field.
+    if (type !== FieldMetadataType.BOOLEAN) {
       this.logger.error(
-        `A contact could not be marked: person.${PERSON_DO_NOT_CONTACT_FIELD} is missing or not a yes/no field`,
+        `A contact could not be marked: person.${PERSON_DO_NOT_CONTACT_FIELD} is ${type}, not a yes/no field`,
       );
 
       return 'no_field';
     }
 
-    for (const id of new Set(people.map((person) => person.id))) {
-      await personRepository.update(id, { [PERSON_DO_NOT_CONTACT_FIELD]: true });
+    for (const personId of personIds) {
+      const { affected } = await personRepository.update(personId, {
+        [PERSON_DO_NOT_CONTACT_FIELD]: true,
+      });
+
+      if (affected === 0) {
+        throw new Error('A contact could not be marked');
+      }
     }
 
     return 'marked';
