@@ -114,8 +114,9 @@ its contact and timeline notes for each booking
   than 24 hours after the lead was closed, only the closing note and the mark are
   written: the stage stays as it is, and no opportunity or contact is made. So a
   lead closed as lost during a longer outage keeps its stage, and a person moves
-  it. If the opportunity is gone, the note is on the contact; if both are, there
-  is none, and a warning is logged.
+  it: while the opportunity is still open the note says so, and a warning is
+  logged. If the opportunity is gone, the note is on the contact; if both are,
+  there is none, and an error is logged.
 - **What a trashed lead opportunity loses.** A booking whose lead's
   opportunity is in the trash gets its own opportunity: the lead's history
   stays in the trashed record and is not carried over, and restoring the

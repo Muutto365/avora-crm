@@ -372,13 +372,18 @@ const DO_NOT_CONTACT_LINE: Record<DoNotContactMark, string> = {
 const hasText = (value: string | null): value is string =>
   isDefined(value) && stripInvisible(value).length > 0;
 
+const STAGE_LEFT_LINE =
+  'The lead was closed as lost, but this arrived more than a day later. The stage was not changed: move it by hand if it still applies.';
+
 export const closingNoteBody = (
   { note, closed_at: closedAt }: LeadClosing,
   mark: DoNotContactMark | undefined,
+  isStageLeft: boolean,
 ): string =>
   [
     ...(hasText(note) ? [quotedText(note)] : []),
     ...(isDefined(mark) ? [DO_NOT_CONTACT_LINE[mark]] : []),
+    ...(isStageLeft ? [STAGE_LEFT_LINE] : []),
     `Closed at: ${closedAt}`,
   ].join('\n\n');
 
@@ -580,11 +585,15 @@ export class BookingCrmWriterService {
       // since. An old one may have left no trace here to tell it by.
       const isOld =
         Date.now() - Date.parse(view.closing.closed_at) > SETTLED_CLOSING_AGE_MILLISECONDS;
-      const result = isOld || (await this.isClosingHandled(opportunityId, view.closing))
+      const isHandled = await this.isClosingHandled(opportunityId, view.closing);
+      const result = isOld || isHandled
         ? { opportunityId, personId: null, created: false, stageApplied: false }
         : await this.writeLeadEvent(opportunityId, event, view);
 
-      await this.recordClosing(opportunityId, event, view, view.closing, isOld);
+      await this.recordClosing(opportunityId, event, view, view.closing, {
+        isOld,
+        isLossSkipped: isOld && !isHandled && leadDecision(event, view) === 'lost',
+      });
 
       return result;
     }
@@ -671,9 +680,11 @@ export class BookingCrmWriterService {
     event: LeadEvent,
     view: LeadView,
     closing: LeadClosing,
-    isOld: boolean,
+    { isOld, isLossSkipped }: { isOld: boolean; isLossSkipped: boolean },
   ): Promise<void> {
-    if (!hasText(closing.note) && !closing.do_not_contact) {
+    const hasContent = hasText(closing.note) || closing.do_not_contact;
+
+    if (!hasContent && !isLossSkipped) {
       return;
     }
 
@@ -691,6 +702,25 @@ export class BookingCrmWriterService {
       throw new Error('The opportunity went away while its closing was being written');
     }
 
+    const isVisible = isDefined(opportunity) && !isDefined(opportunity.deletedAt);
+    // Still open though its lead was lost: said in the note, or nobody would
+    // know.
+    const isStageLeft =
+      isLossSkipped &&
+      isVisible &&
+      opportunity.stage !== LEAD_CLOSED_STAGE &&
+      opportunity.stage !== WON_STAGE;
+
+    if (!hasContent && !isStageLeft) {
+      return;
+    }
+
+    if (isStageLeft) {
+      this.logger.warn(
+        `Lead event ${event.id}: lead ${event.lead.leadId} was closed as lost more than a day ago; the stage of opportunity ${opportunityId} was not changed`,
+      );
+    }
+
     // The opportunity's contact, and the lead's own customer when people made
     // somebody else the contact. Also from the trash: a person restored later
     // still asked not to be contacted.
@@ -706,7 +736,6 @@ export class BookingCrmWriterService {
     const mark = closing.do_not_contact
       ? await this.markDoNotContact([...new Set(people.map(({ id }) => id))])
       : undefined;
-    const isVisible = isDefined(opportunity) && !isDefined(opportunity.deletedAt);
     const liveContact = people.find(({ deletedAt }) => !isDefined(deletedAt));
     // Without an opportunity people see, the note is on the contact too; with
     // none at all, on a trashed contact rather than nowhere.
@@ -714,14 +743,18 @@ export class BookingCrmWriterService {
       ? undefined
       : (liveContact ?? (isDefined(opportunity) ? undefined : people[0]));
 
+    if (!isDefined(opportunity) && !isDefined(contact)) {
+      this.logger.error(
+        `Lead event ${event.id}: the closing of lead ${event.lead.leadId} was not written: opportunity ${opportunityId} and its contact are gone`,
+      );
+
+      return;
+    }
+
     if (!isVisible && !isDefined(liveContact)) {
       this.logger.warn(
         `Lead event ${event.id}: the closing of lead ${event.lead.leadId} is on no record people see (opportunity ${opportunityId})`,
       );
-    }
-
-    if (!isDefined(opportunity) && !isDefined(contact)) {
-      return;
     }
 
     // Both or neither: a note without its record would count as written.
@@ -736,7 +769,7 @@ export class BookingCrmWriterService {
           {
             id: noteId,
             title: CLOSING_NOTE_TITLE,
-            bodyV2: { blocknote: null, markdown: closingNoteBody(closing, mark) },
+            bodyV2: { blocknote: null, markdown: closingNoteBody(closing, mark, isStageLeft) },
             position: 0,
             createdBy: CREATED_BY,
           },

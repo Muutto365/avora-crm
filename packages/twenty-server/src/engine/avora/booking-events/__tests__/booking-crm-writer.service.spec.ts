@@ -1254,7 +1254,7 @@ describe('BookingCrmWriterService and leads', () => {
 
       it('makes neither an opportunity nor a contact when both are gone, and says so in the log', async () => {
         const { close, people, records, storedNotes } = await openLead();
-        const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+        const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
 
         records.clear();
         people.clear();
@@ -1263,9 +1263,70 @@ describe('BookingCrmWriterService and leads', () => {
         await close(10, closing, resent);
 
         expect([records.size, people.size, storedNotes.size]).toEqual([0, 0, 0]);
+        expect(error).toHaveBeenCalledTimes(1);
+        expect(error.mock.calls[0][0]).toContain(LEAD_OPPORTUNITY_ID);
+        expect(error.mock.calls[0][0]).not.toMatch(/No calls|@/);
+      });
+
+      const STAGE_LEFT = 'The stage was not changed';
+
+      it.each([
+        ['with a note', { note: 'Went elsewhere' }],
+        ['without one', {}],
+      ])('says that the stage of a lost lead was left open, %s', async (_, closing) => {
+        const { close, notes, stageNow } = await openLead();
+        const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+        at(DAY_LATER);
+        await close(10, closing);
+
+        const [markdown] = notes('Closing note');
+
+        expect(stageNow()).toBe('PRICE_SEEN');
+        expect(markdown).toContain(STAGE_LEFT);
+        expect(newestStageMarker([{ title: 'Closing note', markdown }])).toBeUndefined();
+        expect(markdown).not.toMatch(/^(Booking|Lead|At|Status|Outcome|Stage[^:]*): /m);
         expect(warn).toHaveBeenCalledTimes(1);
         expect(warn.mock.calls[0][0]).toContain(LEAD_OPPORTUNITY_ID);
-        expect(warn.mock.calls[0][0]).not.toMatch(/No calls|@/);
+        expect(warn.mock.calls[0][0]).not.toMatch(/Went|@/);
+      });
+
+      it.each(['LOST', 'CUSTOMER'])('says nothing of the stage of one already in %s', async (stage) => {
+        const { close, notes, move } = await openLead();
+
+        move(stage);
+        at(DAY_LATER);
+        await close(10, closing);
+        await close(11, { closed_at: '2026-12-29T09:00:00.000Z' });
+
+        expect(notes('Closing note')).toHaveLength(1);
+        expect(notes('Closing note')[0]).not.toContain(STAGE_LEFT);
+      });
+
+      it('says nothing of the stage when age is not why it was left', async () => {
+        const fresh = await openLead();
+
+        // A workspace without the stage LOST.
+        fresh.repository(OpportunityWorkspaceEntity).update.mockRejectedValueOnce(enumError());
+        await fresh.close(10, closing);
+        expect(fresh.stageNow()).toBe('PRICE_SEEN');
+        expect(fresh.notes('Closing note')[0]).not.toContain(STAGE_LEFT);
+
+        const handled = await openLead();
+
+        at(DAY_LATER);
+        await handled.close(10, closing, { outcome: 'handled' });
+        expect(handled.notes('Closing note')[0]).not.toContain(STAGE_LEFT);
+
+        at('2026-12-29T10:00:05Z');
+
+        const reopened = await openLead();
+
+        await reopened.close(10, undefined);
+        reopened.move('MEETING');
+        at(DAY_LATER);
+        await reopened.close(11, closing);
+        expect(reopened.notes('Closing note')[0]).not.toContain(STAGE_LEFT);
       });
 
       it('keeps the note on a trashed contact when the opportunity was purged', async () => {
@@ -1397,6 +1458,16 @@ describe('BookingCrmWriterService and leads', () => {
       await close(11, second, { occurredAt: second.closed_at, outcome: 'handled' });
       // The note and what it is attached to are one write.
       expect(manager.runInWorkspaceTransaction.mock.calls.length).toBe(transactions + 1);
+    });
+
+    it('fails when the opportunity of a fresh closing went away meanwhile', async () => {
+      const { close, notes, records } = await openLead();
+
+      await close(10, undefined);
+      records.clear();
+
+      await expect(close(11, { note: 'Went elsewhere' })).rejects.toThrow('went away');
+      expect(notes('Closing note')).toEqual([]);
     });
   });
 
