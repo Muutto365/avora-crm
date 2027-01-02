@@ -115,7 +115,7 @@ const setUp = ({
   leadViewResult = { ok: true, view: leadView() },
   leadTypePrefix = 'com.example.booking.lead.',
   messageTypePrefix = 'com.example.messages.message.',
-  areMessagesEnabled = true,
+  isStateEnabled = true,
   partnerRequestTenants = [],
 }: {
   verification?: ServiceVerificationResult;
@@ -127,7 +127,7 @@ const setUp = ({
   // null: not configured (undefined would take the default).
   leadTypePrefix?: string | null;
   messageTypePrefix?: string | null;
-  areMessagesEnabled?: boolean;
+  isStateEnabled?: boolean;
   partnerRequestTenants?: string[];
 } = {}) => {
   const read = jest.fn().mockResolvedValue(viewResult);
@@ -161,8 +161,8 @@ const setUp = ({
     { findOne } as unknown as Repository<WorkspaceEntity>,
     { write, writeLead } as unknown as BookingCrmWriterService,
     settings,
-    { recordReopened } as unknown as CommercialStateService,
-    { isEnabledFor: () => areMessagesEnabled, receive } as unknown as SalesMessagesService,
+    { isEnabledFor: () => isStateEnabled, recordReopened } as unknown as CommercialStateService,
+    { receive } as unknown as SalesMessagesService,
   );
   const response = { status: jest.fn() } as unknown as Response;
 
@@ -199,7 +199,7 @@ describe('BookingEventsController', () => {
 
     it.each([
       ['no type is configured', { messageTypePrefix: null }],
-      ['the tenant is not enabled', { areMessagesEnabled: false }],
+      ['the tenant is not enabled', { isStateEnabled: false }],
     ])('is acknowledged and dropped while %s', async (_, options) => {
       const { controller, response, receive } = setUp(options);
 
@@ -462,6 +462,27 @@ describe('BookingEventsController and leads', () => {
       });
     },
   );
+
+  it('joins the leads of a move for the tenants of the commercial state only', async () => {
+    const root = leadReference(TENANT_A).replace(LEAD_ID, '5e0d2c1b-3a49-4f68-8b7c-6d5e4f3a2b1c');
+    const body = leadEventBody();
+    const closed = {
+      ...body,
+      type: 'com.example.booking.lead.closed',
+      data: { ...body.data, opportunity_lead: root, opportunity_open: true },
+    };
+
+    for (const isStateEnabled of [true, false]) {
+      const { controller, response, writeLead } = setUp({ isStateEnabled });
+
+      await controller.receive(request(closed), response);
+
+      const [, event] = writeLead.mock.calls[0];
+
+      expect(event.opportunityLead?.reference).toBe(isStateEnabled ? root : undefined);
+      expect(event.isOpportunityOpen).toBe(isStateEnabled ? true : undefined);
+    }
+  });
 
   it('tells the commercial state of a lead opened again, and only then', async () => {
     const body = leadEventBody();

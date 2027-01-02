@@ -38,6 +38,16 @@ const STAGE_BEFORE_CLOSING_PATTERN = /^Stage before closing: ([A-Z0-9_]+)$/m;
 export const stageBeforeClosingLine = (stage: string): string =>
   `Stage before closing: ${stage}`;
 
+// The stage a booking took a move from, told by the note of the booking's
+// event: when it won the move, or had it wait for review.
+const STAGE_BEFORE_BOOKING_PATTERN = /^Stage before booking: ([A-Z0-9_]+)$/m;
+
+export const stageBeforeBookingLine = (stage: string): string =>
+  `Stage before booking: ${stage}`;
+
+export const parseStageBeforeBooking = (markdown: string): string | undefined =>
+  STAGE_BEFORE_BOOKING_PATTERN.exec(markdown)?.[1];
+
 export const stageSetLine = (stage: string): string =>
   `Booking stage set: ${stage}`;
 

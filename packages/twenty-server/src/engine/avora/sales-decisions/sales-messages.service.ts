@@ -7,7 +7,6 @@ import {
   CommercialStateService,
   OpportunityNotFoundError,
 } from 'src/engine/avora/commercial-state/commercial-state.service';
-import { CommercialStateSettings } from 'src/engine/avora/commercial-state/commercial-state.settings';
 import { type OpportunityKey } from 'src/engine/avora/commercial-state/commercial-state.store';
 import {
   type CommercialChange,
@@ -24,14 +23,9 @@ const OWN_ACTOR = 'system:crm';
 @Injectable()
 export class SalesMessagesService {
   constructor(
-    private readonly settings: CommercialStateSettings,
     private readonly commercialState: CommercialStateService,
     private readonly store: SalesStore,
   ) {}
-
-  isEnabledFor(tenantId: string): boolean {
-    return this.settings.isEnabledFor(tenantId);
-  }
 
   async receive(workspaceId: string, event: MessageEvent): Promise<void> {
     if (event.name === 'delivered') {

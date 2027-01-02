@@ -212,7 +212,9 @@ export class BookingEventsController {
     const body = await readEventBody(request);
     const parsed =
       parseMessageEvent(body, this.settings.messageTypePrefix) ??
-      parseBookingEvent(body, typePrefix, this.settings.leadTypePrefix);
+      parseBookingEvent(body, typePrefix, this.settings.leadTypePrefix, (tenantId) =>
+        this.commercialState.isEnabledFor(tenantId),
+      );
 
     if (parsed.kind === 'invalid') {
       throw new BadRequestException(`invalid_event: ${parsed.reason}`);
@@ -366,7 +368,7 @@ export class BookingEventsController {
       throw new ForbiddenException('tenant');
     }
 
-    if (!this.salesMessages.isEnabledFor(event.tenantId)) {
+    if (!this.commercialState.isEnabledFor(event.tenantId)) {
       response.status(202);
 
       return { status: 'ignored' };

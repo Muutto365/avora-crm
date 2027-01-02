@@ -146,6 +146,12 @@ export type BookingEvent = {
   booking: BookingReference;
   // The lead the booking converted from, when the event names one.
   lead?: LeadReference;
+  // The first lead of the move, where the lead's date was changed since and
+  // the booking service began another: both are one opportunity.
+  opportunityLead?: LeadReference;
+  // Of an event that ends the booking: whether the move lives on, by its
+  // newest lead or by another booking.
+  isOpportunityOpen?: boolean;
   occurredAt: string;
   actor: string;
 };
@@ -158,6 +164,9 @@ export type LeadEvent = {
   id: string;
   name: LeadEventName;
   lead: LeadReference;
+  opportunityLead?: LeadReference;
+  // Of a closed lead: whether the move lives on, as of a booking.
+  isOpportunityOpen?: boolean;
   // Of a closed lead, when the event gives one this server knows.
   outcome?: LeadOutcome;
   // A partner company's request, of which the person moved is not the customer.
@@ -262,6 +271,35 @@ const readOccurrence = (
     : { occurredAt, actor };
 };
 
+// undefined: none is given. null: it is no lead of this tenant and module.
+const readOpportunityLead = (
+  data: Record<string, unknown>,
+  { tenantId, module }: { tenantId: string; module: BookingModule },
+): LeadReference | null | undefined => {
+  if (!isDefined(data.opportunity_lead)) {
+    return undefined;
+  }
+
+  const lead = parseLeadReference(data.opportunity_lead);
+
+  return lead?.tenantId === tenantId && lead.module === module ? lead : null;
+};
+
+// Booking events that end a booking, and with it the sale if nothing else of
+// the move is open.
+export const ENDING_EVENTS: ReadonlySet<BookingEventName> = new Set([
+  'cancelled',
+  'no_show',
+  'dropped',
+]);
+
+// undefined: none is given. null: it is no answer.
+const readOpportunityOpen = (data: Record<string, unknown>): boolean | null | undefined => {
+  const isOpen = data.opportunity_open;
+
+  return isDefined(isOpen) ? (typeof isOpen === 'boolean' ? isOpen : null) : undefined;
+};
+
 const parseLeadEvent = (
   id: string,
   type: string,
@@ -269,6 +307,7 @@ const parseLeadEvent = (
   subject: unknown,
   tenantid: unknown,
   data: unknown,
+  isMoveJoined: (tenantId: string) => boolean,
 ): ParsedEvent => {
   if (!isLeadEventName(name)) {
     return { kind: 'ignored', reason: 'lead event this server does not act on', type };
@@ -291,6 +330,14 @@ const parseLeadEvent = (
   const occurrence = readOccurrence(data);
 
   if (occurrence === undefined) {
+    return { kind: 'invalid', reason: 'data' };
+  }
+
+  const isJoined = isMoveJoined(lead.tenantId);
+  const opportunityLead = isJoined ? readOpportunityLead(data, lead) : undefined;
+  const isOpportunityOpen = isJoined && name === 'closed' ? readOpportunityOpen(data) : undefined;
+
+  if (opportunityLead === null || isOpportunityOpen === null) {
     return { kind: 'invalid', reason: 'data' };
   }
 
@@ -317,6 +364,8 @@ const parseLeadEvent = (
       id,
       name,
       lead,
+      ...(isDefined(opportunityLead) ? { opportunityLead } : {}),
+      ...(isDefined(isOpportunityOpen) ? { isOpportunityOpen } : {}),
       isPartnerRequest: name === 'partner_requested' || data.partner_request === true,
       ...(isDefined(outcome) ? { outcome } : {}),
       ...(isDefined(customer) ? { customer } : {}),
@@ -332,6 +381,9 @@ export const parseBookingEvent = (
   document: unknown,
   typePrefix: string,
   leadTypePrefix?: string,
+  // Whether the tenant's leads of one move are one opportunity; otherwise the
+  // event is read as if it did not say so.
+  isMoveJoined: (tenantId: string) => boolean = () => false,
 ): ParsedEvent => {
   if (!isRecord(document)) {
     return { kind: 'invalid', reason: 'not a JSON object' };
@@ -356,7 +408,7 @@ export const parseBookingEvent = (
   }
 
   if (isDefined(leadTypePrefix) && type.startsWith(leadTypePrefix)) {
-    return parseLeadEvent(id, type, type.slice(leadTypePrefix.length), subject, tenantid, data);
+    return parseLeadEvent(id, type, type.slice(leadTypePrefix.length), subject, tenantid, data, isMoveJoined);
   }
 
   // Not dropped as other lead events are: the sender takes a delivered closing
@@ -411,9 +463,26 @@ export const parseBookingEvent = (
     }
   }
 
+  const isJoined = isMoveJoined(booking.tenantId);
+  const opportunityLead = isJoined ? readOpportunityLead(data, booking) : undefined;
+  const isOpportunityOpen =
+    isJoined && ENDING_EVENTS.has(name) ? readOpportunityOpen(data) : undefined;
+
+  if (opportunityLead === null || isOpportunityOpen === null) {
+    return { kind: 'invalid', reason: 'data' };
+  }
+
   return {
     kind: 'booking',
-    event: { id, name, booking, ...(lead !== undefined ? { lead } : {}), ...occurrence },
+    event: {
+      id,
+      name,
+      booking,
+      ...(lead !== undefined ? { lead } : {}),
+      ...(isDefined(opportunityLead) ? { opportunityLead } : {}),
+      ...(isDefined(isOpportunityOpen) ? { isOpportunityOpen } : {}),
+      ...occurrence,
+    },
   };
 };
 
@@ -444,12 +513,16 @@ export const NOTE_TITLE_FOR_LEAD_EVENT: Record<LeadEventName, string> = {
 
 // What staff wrote when they closed a lead, on a note of its own.
 export const CLOSING_NOTE_TITLE = 'Closing note';
+// The booking that won a move ended, and the move is open again.
+export const MOVE_REOPENED_NOTE_TITLE = 'Move open again';
 
 // A business request needs a person to contact the business and arrange the
 // inspection: a stage the pipeline already uses for work waiting on a call.
 export const BUSINESS_REQUEST_OPEN_STAGE = 'FOLLOW_UP';
 // A partner's request waits for staff to accept or decline it.
 export const PARTNER_REQUEST_OPEN_STAGE = 'MANUAL_REVIEW';
+// Where a booking waits for staff before it is confirmed.
+export const BOOKING_REVIEW_STAGE = 'MANUAL_REVIEW';
 // A lead closed as lost, or a business request declined or cancelled.
 export const LEAD_CLOSED_STAGE = 'LOST';
 // The stage of a deal that is won; closing its lead never takes it back.

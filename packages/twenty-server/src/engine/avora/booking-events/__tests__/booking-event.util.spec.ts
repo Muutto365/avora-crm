@@ -427,3 +427,88 @@ describe('business removal request events', () => {
     expect(NOTE_TITLE_FOR_LEAD_EVENT.b2b_requested).toBe('Business removal request');
   });
 });
+
+describe('the first lead of a move', () => {
+  const LEAD_PREFIX = 'com.example.booking.lead.';
+  const ROOT = `booking:${TENANT}:lead/moving/3f0c7a52-9d1e-4b6a-8c2f-5e7d9a1b4c30`;
+  const CONTINUED = `booking:${TENANT}:lead/moving/5e0d2c1b-3a49-4f68-8b7c-6d5e4f3a2b1c`;
+  const OTHER_TENANT = '0b6f7c3e-2a59-4d8e-9a43-1f2e3d4c5b6a';
+  const occurrence = { occurred_at: '2026-12-15T10:29:58Z', actor: 'system:booking/funnel' };
+  const lead = (name: string, root: unknown) =>
+    event({
+      type: `${LEAD_PREFIX}${name}`,
+      subject: CONTINUED,
+      data: { lead: CONTINUED, opportunity_lead: root, ...occurrence },
+    });
+  const booking = (name: string, root: unknown) =>
+    event({
+      type: `${PREFIX}${name}`,
+      data: { booking: BOOKING, lead: CONTINUED, opportunity_lead: root, ...occurrence },
+    });
+  const read = (document: unknown, isJoined = true) =>
+    parseBookingEvent(document, PREFIX, LEAD_PREFIX, (tenantId) => isJoined && tenantId === TENANT);
+
+  it.each(['agreement_opened', 'quote_saved', 'closed', 'reopened'])('is read on %s', (name) => {
+    expect(read(lead(name, ROOT))).toMatchObject({
+      event: { lead: { reference: CONTINUED }, opportunityLead: { reference: ROOT } },
+    });
+  });
+
+  it.each(['reserved', 'created', 'cancelled', 'completed'])('is read on a %s booking', (name) => {
+    expect(read(booking(name, ROOT))).toMatchObject({
+      event: { lead: { reference: CONTINUED }, opportunityLead: { reference: ROOT } },
+    });
+  });
+
+  it.each([
+    ['another tenant', ROOT.replace(TENANT, OTHER_TENANT)],
+    ['another module', ROOT.replace('moving', 'removal')],
+    ['something else', BOOKING],
+  ])('is refused when it is of %s, and not looked at while off', (_, root) => {
+    for (const document of [lead('closed', root), booking('created', root)]) {
+      expect(read(document)).toEqual({ kind: 'invalid', reason: 'data' });
+      expect(read(document, false)).not.toMatchObject({ kind: 'invalid' });
+    }
+  });
+
+  const ending = (isOpen: unknown) => [
+    ...['cancelled', 'no_show', 'dropped'].map((name) => booking(name, ROOT)),
+    lead('closed', ROOT),
+  ].map((document) => ({
+    ...document,
+    data: { ...(document.data as Record<string, unknown>), opportunity_open: isOpen },
+  }));
+
+  it('comes with whether the move lives on, when something of it ends', () => {
+    for (const isOpen of [true, false]) {
+      for (const document of ending(isOpen)) {
+        expect(read(document)).toMatchObject({ event: { isOpportunityOpen: isOpen } });
+        expect(read(document, false)).not.toHaveProperty('event.isOpportunityOpen');
+      }
+    }
+
+    for (const document of ending(undefined)) {
+      expect(read(document)).not.toHaveProperty('event.isOpportunityOpen');
+    }
+
+    for (const document of ending('false')) {
+      expect(read(document)).toEqual({ kind: 'invalid', reason: 'data' });
+      expect(read(document, false)).not.toMatchObject({ kind: 'invalid' });
+    }
+
+    const created = booking('created', ROOT);
+
+    expect(
+      read({ ...created, data: { ...(created.data as Record<string, unknown>), opportunity_open: true } }),
+    ).not.toHaveProperty('event.isOpportunityOpen');
+  });
+
+  it('leaves the event as it was while off, or when none is given', () => {
+    for (const make of [lead, booking]) {
+      const plain = read(make('created', undefined), false);
+
+      expect(read(make('created', ROOT), false)).toEqual(plain);
+      expect(read(make('created', null))).toEqual(plain);
+    }
+  });
+});

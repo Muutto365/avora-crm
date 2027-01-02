@@ -189,7 +189,10 @@ const setUp = () => {
   const targets: { noteId: string }[] = [];
 
   notes.insert.mockImplementation(async (note: { id: string; title: string; bodyV2: { markdown: string } }) => {
-    storedNotes.set(note.id, { title: note.title, bodyV2: note.bodyV2 });
+    // As onConflictDoNothing does it.
+    if (!storedNotes.has(note.id)) {
+      storedNotes.set(note.id, { title: note.title, bodyV2: note.bodyV2 });
+    }
 
     return { raw: [] };
   });
@@ -198,7 +201,9 @@ const setUp = () => {
       found(storedNotes.get(where.id), withDeleted) ?? null,
   );
   noteTargets.insert.mockImplementation(async (target: { noteId: string }) => {
-    targets.unshift(target);
+    if (!targets.some(({ noteId }) => noteId === target.noteId)) {
+      targets.unshift(target);
+    }
 
     return { raw: [] };
   });
@@ -1557,6 +1562,702 @@ describe('BookingCrmWriterService and leads', () => {
     expect(result).toMatchObject({ created: false, personId: null });
     expect(repository(PersonWorkspaceEntity).insert).not.toHaveBeenCalled();
     expect(repository(NoteWorkspaceEntity).insert).not.toHaveBeenCalled();
+  });
+});
+
+describe('BookingCrmWriterService and a move whose date was changed', () => {
+  const CONTINUED_ID = '5e0d2c1b-3a49-4f68-8b7c-6d5e4f3a2b1c';
+  const CONTINUED = `booking:${TENANT}:lead/moving/${CONTINUED_ID}`;
+  const id = (suffix: number) => `0193a5b2-0000-7000-8000-0000000002${suffix}`;
+  const root = leadEvent().lead;
+  const continuedEvent = (name: LeadEvent['name'], suffix: number): LeadEvent => ({
+    ...leadEvent(name, id(suffix)),
+    lead: { ...root, reference: CONTINUED, leadId: CONTINUED_ID },
+    opportunityLead: root,
+  });
+  const continuedView = (overrides: Partial<LeadView> = {}) =>
+    makeLeadView({ lead: CONTINUED, move_date: '2027-04-01', ...overrides });
+  const booked = (name: BookingEvent['name'], suffix: number): BookingEvent => ({
+    ...bookingEvent(name, id(suffix)),
+    opportunityLead: root,
+  });
+
+  const begin = () => {
+    const context = setUp();
+    const { writer, records } = context;
+
+    return {
+      ...context,
+      rootEvent: (suffix = 10) =>
+        writer.writeLead(WORKSPACE_ID, leadEvent('agreement_opened', id(suffix)), makeLeadView()),
+      continued: (
+        name: LeadEvent['name'],
+        suffix: number,
+        overrides: Partial<LeadView> = {},
+        outcome?: LeadEvent['outcome'],
+      ) =>
+        writer.writeLead(
+          WORKSPACE_ID,
+          { ...continuedEvent(name, suffix), ...(outcome ? { outcome } : {}) },
+          continuedView(overrides),
+        ),
+      book: (name: BookingEvent['name'], suffix: number, status: BookingView['status']) =>
+        writer.write(WORKSPACE_ID, booked(name, suffix), makeView({ status, lead: CONTINUED })),
+      // One opportunity, and its stage.
+      stage: () => {
+        expect([...records.keys()]).toEqual([LEAD_OPPORTUNITY_ID]);
+
+        return records.get(LEAD_OPPORTUNITY_ID)?.stage;
+      },
+    };
+  };
+
+  it('keeps one opportunity, whichever lead is heard of first', async () => {
+    for (const order of ['root first', 'continued first']) {
+      const { rootEvent, continued, stage } = begin();
+
+      if (order === 'root first') {
+        await rootEvent();
+      }
+
+      await continued('agreement_opened', 11);
+      await rootEvent();
+      await continued('quote_saved', 12);
+      expect(stage()).toBe('QUOTE_SENT');
+    }
+  });
+
+  it('closes and opens it again with the continued lead, once', async () => {
+    const { rootEvent, continued, stage, storedNotes } = begin();
+    const close = () => continued('closed', 12, { status: 'closed' }, 'lost');
+
+    await rootEvent();
+    await continued('agreement_opened', 11);
+    await close();
+    expect(stage()).toBe('LOST');
+
+    const notes = storedNotes.size;
+
+    await close();
+    expect(stage()).toBe('LOST');
+    expect(storedNotes.size).toBe(notes);
+
+    await continued('reopened', 13);
+    expect(stage()).toBe('PRICE_SEEN');
+    // Delivered again after it was opened.
+    await close();
+    expect(stage()).toBe('PRICE_SEEN');
+  });
+
+  it.each([
+    ['completed', 'completed', 'CUSTOMER'],
+    ['cancelled', 'cancelled', 'FOLLOW_UP'],
+  ] as const)('follows its booking until it is %s, once', async (name, status, last) => {
+    const { rootEvent, continued, book, stage, storedNotes } = begin();
+
+    await rootEvent();
+    await continued('agreement_opened', 11);
+    await book('created', 12, 'confirmed');
+    expect(stage()).toBe('CUSTOMER');
+    await book(name, 13, status);
+    expect(stage()).toBe(last);
+
+    const notes = storedNotes.size;
+
+    await book('created', 12, status);
+    await book(name, 13, status);
+    expect(stage()).toBe(last);
+    expect(storedNotes.size).toBe(notes);
+  });
+
+  it('stays won when the customer looks at the first agreement again', async () => {
+    const { rootEvent, writer, book, stage } = begin();
+
+    await rootEvent();
+    await book('created', 12, 'confirmed');
+    await writer.writeLead(
+      WORKSPACE_ID,
+      { ...leadEvent('agreement_opened', id(14)), opportunityLead: root },
+      makeLeadView(),
+    );
+    expect(stage()).toBe('CUSTOMER');
+  });
+
+  const other = `booking:${TENANT}:booking/moving/BK-OTHER`;
+  const otherBooked = (
+    name: BookingEvent['name'],
+    suffix: number,
+    isOpportunityOpen?: boolean,
+  ): BookingEvent => ({
+    ...booked(name, suffix),
+    booking: { ...booked(name, suffix).booking, reference: other, bookingId: 'BK-OTHER' },
+    ...(isOpportunityOpen === undefined ? {} : { isOpportunityOpen }),
+  });
+
+  it('is neither lost nor un-won by what ends while another of it is open', async () => {
+    const { rootEvent, continued, writer, book, stage, storedNotes } = begin();
+    const closeRoot = (isOpportunityOpen: boolean) =>
+      writer.writeLead(
+        WORKSPACE_ID,
+        {
+          ...leadEvent('closed', id(isOpportunityOpen ? 20 : 21)),
+          opportunityLead: root,
+          outcome: 'lost',
+          isOpportunityOpen,
+        },
+        makeLeadView({ status: 'closed' }),
+      );
+
+    await rootEvent();
+    await continued('agreement_opened', 11);
+    await closeRoot(true);
+    expect(stage()).toBe('PRICE_SEEN');
+    expect([...storedNotes.values()].some(({ bodyV2 }) => bodyV2.markdown.includes('is open'))).toBe(
+      true,
+    );
+
+    await book('created', 12, 'confirmed');
+    await writer.write(
+      WORKSPACE_ID,
+      otherBooked('created', 13),
+      makeView({ booking: other, status: 'confirmed', lead: CONTINUED }),
+    );
+
+    for (const [name, status] of [
+      ['cancelled', 'cancelled'],
+      ['no_show', 'no_show'],
+      ['dropped', 'dropped'],
+    ] as const) {
+      await writer.write(
+        WORKSPACE_ID,
+        otherBooked(name, 14, true),
+        makeView({ booking: other, status, lead: CONTINUED }),
+      );
+      expect(stage()).toBe('CUSTOMER');
+    }
+
+    await book('cancelled', 15, 'cancelled');
+    expect(stage()).toBe('FOLLOW_UP');
+    await closeRoot(false);
+    expect(stage()).toBe('LOST');
+  });
+
+  describe('whose booking ended while a lead of it is open', () => {
+    const ENDS = [
+      ['cancelled', 'cancelled'],
+      ['no_show', 'no_show'],
+      ['dropped', 'dropped'],
+    ] as const;
+    const beginMove = () => {
+      const context = begin();
+      const { writer, records } = context;
+
+      return {
+        ...context,
+        mine: (
+          name: BookingEvent['name'],
+          suffix: number,
+          status: BookingView['status'],
+          isOpportunityOpen?: boolean,
+        ) =>
+          writer.write(
+            WORKSPACE_ID,
+            {
+              ...booked(name, suffix),
+              ...(isOpportunityOpen === undefined ? {} : { isOpportunityOpen }),
+            },
+            makeView({ status, lead: CONTINUED }),
+          ),
+        others: (
+          name: BookingEvent['name'],
+          suffix: number,
+          status: BookingView['status'],
+          isOpportunityOpen?: boolean,
+        ) =>
+          writer.write(
+            WORKSPACE_ID,
+            otherBooked(name, suffix, isOpportunityOpen),
+            makeView({ booking: other, status, lead: CONTINUED }),
+          ),
+        setStage: (stage: string) =>
+          records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), stage }),
+      };
+    };
+
+    it.each(ENDS)('goes back to the stage it was won from: %s', async (name, status) => {
+      for (const before of ['PRICE_SEEN', 'QUOTE_SENT', 'NEGOTIATION']) {
+        const { rootEvent, mine, stage, setStage, storedNotes } = beginMove();
+
+        await rootEvent();
+        setStage(before);
+        await mine('created', 12, 'confirmed');
+        expect(stage()).toBe('CUSTOMER');
+        await mine(name, 13, status, true);
+        expect(stage()).toBe(before);
+
+        const notes = storedNotes.size;
+
+        await mine(name, 13, status, true);
+        await mine(name, 14, status, true);
+        await mine('created', 12, status);
+        expect(stage()).toBe(before);
+        // The event told of under another id has a note of its own.
+        expect(storedNotes.size).toBe(notes + 1);
+      }
+    });
+
+    it.each(ENDS)('is open when the end is heard of first: %s', async (name, status) => {
+      for (const isKnown of [true, false]) {
+        const { rootEvent, mine, stage } = beginMove();
+
+        if (isKnown) {
+          await rootEvent();
+        }
+
+        await mine(name, 13, status, true);
+        expect(stage()).toBe('PRICE_SEEN');
+        await mine('created', 12, status);
+        await mine(name, 13, status, true);
+        expect(stage()).toBe('PRICE_SEEN');
+      }
+    });
+
+    it('is open, and then closed or not by the end, when an older event is heard of first', async () => {
+      for (const [isOpen, last] of [
+        [true, 'PRICE_SEEN'],
+        [false, 'LOST'],
+      ] as const) {
+        const { mine, stage } = beginMove();
+
+        await mine('created', 12, 'dropped');
+        expect(stage()).toBe('PRICE_SEEN');
+        await mine('dropped', 13, 'dropped', isOpen);
+        expect(stage()).toBe(last);
+      }
+    });
+
+    it('goes back to the normal open stage when that before is unknown, lost or a review', async () => {
+      const atOnce = beginMove();
+
+      await atOnce.mine('created', 12, 'confirmed');
+      await atOnce.mine('cancelled', 13, 'cancelled', true);
+      expect(atOnce.stage()).toBe('PRICE_SEEN');
+
+      const fromLost = beginMove();
+
+      await fromLost.rootEvent();
+      fromLost.setStage('LOST');
+      await fromLost.mine('created', 12, 'confirmed');
+      await fromLost.mine('cancelled', 13, 'cancelled', true);
+      expect(fromLost.stage()).toBe('PRICE_SEEN');
+
+      const fromReview = beginMove();
+
+      await fromReview.rootEvent();
+      await fromReview.mine('review_requested', 11, 'pending_review');
+      await fromReview.mine('confirmed', 12, 'confirmed');
+      expect(fromReview.stage()).toBe('CUSTOMER');
+      await fromReview.mine('cancelled', 13, 'cancelled', true);
+      expect(fromReview.stage()).toBe('PRICE_SEEN');
+    });
+
+    it('stays won while another booking of it lives, until that ends too', async () => {
+      const { rootEvent, mine, others, stage } = beginMove();
+
+      await rootEvent();
+      await mine('created', 12, 'confirmed');
+      await others('created', 13, 'confirmed');
+      await mine('cancelled', 14, 'cancelled', true);
+      await mine('cancelled', 14, 'cancelled', true);
+      expect(stage()).toBe('CUSTOMER');
+      await others('cancelled', 15, 'cancelled', true);
+      expect(stage()).toBe('PRICE_SEEN');
+      // Repeated, the first end does not win it back.
+      await mine('cancelled', 14, 'cancelled', true);
+      expect(stage()).toBe('PRICE_SEEN');
+    });
+
+    it('is open when its two bookings end at once', async () => {
+      const { rootEvent, mine, others, stage } = beginMove();
+
+      await rootEvent();
+      await mine('created', 12, 'confirmed');
+      await others('created', 13, 'confirmed');
+      // One can find the stage moved under it, and is then delivered again.
+      await Promise.allSettled([
+        mine('cancelled', 14, 'cancelled', true),
+        others('cancelled', 15, 'cancelled', true),
+      ]);
+      expect(stage()).toBe('PRICE_SEEN');
+      await mine('cancelled', 14, 'cancelled', true);
+      await others('cancelled', 15, 'cancelled', true);
+      expect(stage()).toBe('PRICE_SEEN');
+    });
+
+    it('takes no booking for living that ended before its beginning was heard of', async () => {
+      const { rootEvent, mine, others, stage } = beginMove();
+
+      await rootEvent();
+      await mine('created', 12, 'confirmed');
+      await others('cancelled', 14, 'cancelled', true);
+      await others('created', 13, 'cancelled');
+      expect(stage()).toBe('CUSTOMER');
+      await mine('cancelled', 15, 'cancelled', true);
+      expect(stage()).toBe('PRICE_SEEN');
+    });
+
+    it('waits for review when that is all another booking does', async () => {
+      const { rootEvent, mine, others, stage } = beginMove();
+
+      await rootEvent();
+      await mine('created', 12, 'confirmed');
+      await others('review_requested', 13, 'pending_review');
+      await mine('cancelled', 14, 'cancelled', true);
+      expect(stage()).toBe('MANUAL_REVIEW');
+    });
+
+    it.each(ENDS)('goes back from a review there is nothing left of: %s', async (name, status) => {
+      for (const before of ['PRICE_SEEN', 'NEGOTIATION']) {
+        const { rootEvent, mine, stage, setStage } = beginMove();
+
+        await rootEvent();
+        setStage(before);
+        await mine('review_requested', 12, 'pending_review');
+        expect(stage()).toBe('MANUAL_REVIEW');
+        await mine(name, 13, status, true);
+        await mine(name, 13, status, true);
+        await mine('review_requested', 12, status);
+        expect(stage()).toBe(before);
+      }
+    });
+
+    it('goes back from both, when a review came before the win', async () => {
+      const { rootEvent, mine, stage, setStage } = beginMove();
+
+      await rootEvent();
+      setStage('NEGOTIATION');
+      await mine('review_requested', 11, 'pending_review');
+      await mine('confirmed', 12, 'confirmed');
+      await mine('cancelled', 13, 'cancelled', true);
+      expect(stage()).toBe('NEGOTIATION');
+    });
+
+    it('shows what its other booking is when a review ends', async () => {
+      const won = beginMove();
+
+      await won.rootEvent();
+      await won.mine('created', 11, 'confirmed');
+      await won.others('created', 12, 'confirmed');
+      await won.others('review_requested', 13, 'pending_review');
+      await won.others('cancelled', 14, 'cancelled', true);
+      expect(won.stage()).toBe('CUSTOMER');
+
+      const waiting = beginMove();
+
+      await waiting.rootEvent();
+      await waiting.mine('review_requested', 11, 'pending_review');
+      await waiting.others('review_requested', 12, 'pending_review');
+      await waiting.mine('cancelled', 13, 'cancelled', true);
+      expect(waiting.stage()).toBe('MANUAL_REVIEW');
+      await waiting.others('cancelled', 14, 'cancelled', true);
+      expect(waiting.stage()).toBe('PRICE_SEEN');
+    });
+
+    it('stays in a review that a person set', async () => {
+      const before = beginMove();
+
+      await before.rootEvent();
+      before.setStage('MANUAL_REVIEW');
+      await before.mine('cancelled', 13, 'cancelled', true);
+      expect(before.stage()).toBe('MANUAL_REVIEW');
+
+      const after = beginMove();
+
+      await after.rootEvent();
+      await after.mine('created', 12, 'confirmed');
+      after.setStage('MANUAL_REVIEW');
+      await after.mine('cancelled', 13, 'cancelled', true);
+      expect(after.stage()).toBe('MANUAL_REVIEW');
+    });
+
+    it('keeps the stage a person set after the review', async () => {
+      const { rootEvent, mine, stage, setStage } = beginMove();
+
+      await rootEvent();
+      await mine('review_requested', 12, 'pending_review');
+      setStage('NEGOTIATION');
+      await mine('cancelled', 13, 'cancelled', true);
+      expect(stage()).toBe('NEGOTIATION');
+    });
+
+    it('can be won again', async () => {
+      const { rootEvent, mine, others, stage } = beginMove();
+
+      await rootEvent();
+      await mine('created', 12, 'confirmed');
+      await mine('cancelled', 13, 'cancelled', true);
+      await others('created', 14, 'confirmed');
+      expect(stage()).toBe('CUSTOMER');
+      await mine('cancelled', 13, 'cancelled', true);
+      expect(stage()).toBe('CUSTOMER');
+    });
+
+    it('keeps the stage a person set after the win', async () => {
+      for (const chosen of ['NEGOTIATION', 'LOST']) {
+        const { rootEvent, mine, stage, setStage } = beginMove();
+
+        await rootEvent();
+        await mine('created', 12, 'confirmed');
+        setStage(chosen);
+        await mine('cancelled', 13, 'cancelled', true);
+        await mine('cancelled', 13, 'cancelled', true);
+        expect(stage()).toBe(chosen);
+      }
+    });
+
+    it('keeps a win that a person set, with no booking or after it ended', async () => {
+      const { rootEvent, mine, stage, setStage } = beginMove();
+
+      await rootEvent();
+      setStage('CUSTOMER');
+      await mine('cancelled', 13, 'cancelled', true);
+      expect(stage()).toBe('CUSTOMER');
+
+      const later = beginMove();
+
+      await later.rootEvent();
+      await later.mine('created', 12, 'confirmed');
+      await later.mine('cancelled', 13, 'cancelled', true);
+      later.setStage('CUSTOMER');
+      await later.mine('cancelled', 13, 'cancelled', true);
+      await later.mine('cancelled', 14, 'cancelled', true);
+      expect(later.stage()).toBe('CUSTOMER');
+    });
+  });
+
+  it('starts open when the first that is heard of it is another lead’s closing', async () => {
+    const { writer, stage } = begin();
+
+    await writer.writeLead(
+      WORKSPACE_ID,
+      {
+        ...leadEvent('closed', id(20)),
+        opportunityLead: root,
+        outcome: 'lost',
+        isOpportunityOpen: true,
+      },
+      makeLeadView({ status: 'closed' }),
+    );
+    expect(stage()).toBe('PRICE_SEEN');
+  });
+
+  it('stays won when another booking of it waits for review', async () => {
+    const { rootEvent, writer, book, stage } = begin();
+
+    await rootEvent();
+    await book('created', 12, 'confirmed');
+    await writer.write(
+      WORKSPACE_ID,
+      otherBooked('review_requested', 13),
+      makeView({ booking: other, status: 'pending_review', lead: CONTINUED }),
+    );
+    expect(stage()).toBe('CUSTOMER');
+    // The booking that won it can go back to review.
+    await book('review_requested', 14, 'pending_review');
+    expect(stage()).toBe('MANUAL_REVIEW');
+  });
+
+  it('stays in review when the customer looks at an agreement again', async () => {
+    const { rootEvent, continued, book, stage } = begin();
+
+    await rootEvent();
+    await book('review_requested', 12, 'pending_review');
+    await continued('agreement_opened', 13);
+    expect(stage()).toBe('MANUAL_REVIEW');
+  });
+
+  it('gets an opportunity of its own when the first was put in the trash', async () => {
+    const { rootEvent, continued, book, records } = begin();
+    const ownId = opportunityIdForLead(CONTINUED);
+
+    await rootEvent();
+    records.set(LEAD_OPPORTUNITY_ID, {
+      ...records.get(LEAD_OPPORTUNITY_ID),
+      deletedAt: new Date(),
+    });
+    await continued('agreement_opened', 11);
+    expect(records.get(ownId)).toMatchObject({ stage: 'PRICE_SEEN' });
+
+    await book('created', 12, 'confirmed');
+    expect(records.get(ownId)).toMatchObject({ stage: 'CUSTOMER' });
+    expect(records.get(LEAD_OPPORTUNITY_ID)).toMatchObject({ stage: 'PRICE_SEEN' });
+    expect(records.size).toBe(2);
+  });
+
+  it('is open again when the customer goes on after a person gave it up', async () => {
+    const { rootEvent, continued, records, stage } = begin();
+    const giveUp = () =>
+      records.set(LEAD_OPPORTUNITY_ID, {
+        ...records.get(LEAD_OPPORTUNITY_ID),
+        stage: 'LOST',
+        updatedAt: '2026-12-14T08:00:00.000Z',
+      });
+
+    await rootEvent();
+    await continued('agreement_opened', 11);
+    giveUp();
+    // Delivered again: nothing new from the customer.
+    await continued('agreement_opened', 11);
+    expect(stage()).toBe('LOST');
+    await continued('agreement_opened', 12);
+    expect(stage()).toBe('PRICE_SEEN');
+  });
+
+  it('stays given up when what the customer did before that arrives late', async () => {
+    for (const name of ['agreement_opened', 'quote_saved'] as const) {
+      const { rootEvent, writer, records, stage } = begin();
+
+      await rootEvent();
+      records.set(LEAD_OPPORTUNITY_ID, {
+        ...records.get(LEAD_OPPORTUNITY_ID),
+        stage: 'LOST',
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      });
+
+      const at = (occurredAt: string, suffix: number) =>
+        writer.writeLead(
+          WORKSPACE_ID,
+          { ...continuedEvent(name, suffix), occurredAt },
+          continuedView(),
+        );
+
+      await at('2026-12-20T09:59:59Z', 11);
+      await at('2026-12-20T09:59:59Z', 11);
+      await at('2026-12-20T10:00:00Z', 12);
+      expect(stage()).toBe('LOST');
+      await at('2026-12-20T10:00:01Z', 13);
+      expect(stage()).not.toBe('LOST');
+    }
+  });
+
+  it('is open again when a closing that was heard of late had closed it', async () => {
+    const { rootEvent, writer, continued, records, stage } = begin();
+
+    await rootEvent();
+    await writer.writeLead(
+      WORKSPACE_ID,
+      { ...leadEvent('closed', id(20)), opportunityLead: root, outcome: 'lost' },
+      makeLeadView({ status: 'closed' }),
+    );
+    records.set(LEAD_OPPORTUNITY_ID, {
+      ...records.get(LEAD_OPPORTUNITY_ID),
+      updatedAt: '2026-12-20T10:00:00.000Z',
+    });
+    expect(stage()).toBe('LOST');
+    await continued('agreement_opened', 11);
+    expect(stage()).toBe('PRICE_SEEN');
+  });
+
+  describe('shows the newest lead’s date, name and price', () => {
+    const later = (suffix: number, view: Partial<LeadView> = {}) => ({
+      event: { ...continuedEvent('agreement_opened', suffix), occurredAt: '2026-12-20T10:00:00Z' },
+      view: continuedView({ quoted_price: { amount: '999.00', currency: 'EUR' }, ...view }),
+    });
+    const first = () => ({
+      event: {
+        ...leadEvent('agreement_opened', id(10)),
+        opportunityLead: root,
+        occurredAt: '2026-12-15T10:00:00Z',
+      },
+      view: makeLeadView({ quoted_price: { amount: '420.50', currency: 'EUR' } }),
+    });
+    const NEWEST = {
+      name: expect.stringContaining('2027-04-01'),
+      closeDate: new Date('2027-04-01'),
+      amount: { amountMicros: 999_000_000, currencyCode: 'EUR' },
+    };
+
+    it('in whatever order they are heard of', async () => {
+      for (const order of [
+        [first(), later(11)],
+        [later(11), first()],
+        [first(), later(11), { ...first(), event: { ...first().event, id: id(12) } }],
+      ]) {
+        const { writer, records } = begin();
+
+        for (const { event, view } of order) {
+          await writer.writeLead(WORKSPACE_ID, event, view);
+        }
+
+        expect(records.get(LEAD_OPPORTUNITY_ID)).toMatchObject(NEWEST);
+      }
+    });
+
+    it('but keeps each that a person wrote', async () => {
+      const edits = {
+        name: 'Matti, two vans',
+        closeDate: new Date('2027-03-15'),
+        amount: { amountMicros: 400_000_000, currencyCode: 'EUR' },
+      };
+
+      for (const [field, value] of Object.entries(edits)) {
+        const { writer, records } = begin();
+
+        await writer.writeLead(WORKSPACE_ID, first().event, first().view);
+        records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), [field]: value });
+        await writer.writeLead(WORKSPACE_ID, later(11).event, later(11).view);
+        expect(records.get(LEAD_OPPORTUNITY_ID)).toMatchObject({ ...NEWEST, [field]: value });
+      }
+    });
+  });
+
+  it('is written again when it was won while an agreement was opened', async () => {
+    const { rootEvent, continued, repository, stage } = begin();
+    const opportunities = repository(OpportunityWorkspaceEntity);
+
+    await rootEvent();
+
+    const update = opportunities.update.getMockImplementation()!;
+
+    opportunities.update.mockImplementationOnce(async (criteria, partial) => {
+      await update(LEAD_OPPORTUNITY_ID, { stage: 'CUSTOMER' });
+
+      return update(criteria, partial);
+    });
+    await expect(continued('quote_saved', 12)).rejects.toThrow('moved while');
+    await continued('quote_saved', 12);
+    expect(stage()).toBe('CUSTOMER');
+  });
+
+  it('takes two leads closed at the same moment for two closings', async () => {
+    const { rootEvent, continued, writer, stage, storedNotes } = begin();
+    const closed_at = new Date().toISOString();
+    const closing = { note: null, closed_at, do_not_contact: false };
+    const close = (event: LeadEvent, view: LeadView) =>
+      writer.writeLead(WORKSPACE_ID, { ...event, outcome: 'lost', occurredAt: closed_at }, view);
+
+    await rootEvent();
+    await continued('agreement_opened', 11);
+    await close(
+      { ...leadEvent('closed', id(20)), opportunityLead: root, isOpportunityOpen: true },
+      makeLeadView({ status: 'closed', closing }),
+    );
+    expect(stage()).toBe('PRICE_SEEN');
+
+    const notes = storedNotes.size;
+
+    await close(continuedEvent('closed', 21), continuedView({ status: 'closed', closing }));
+    expect(stage()).toBe('LOST');
+    expect(storedNotes.size).toBe(notes + 1);
+  });
+
+  it('is two opportunities without the first lead named, as before', async () => {
+    const { rootEvent, writer, records } = begin();
+    const { opportunityLead: _, ...plain } = continuedEvent('agreement_opened', 11);
+
+    await rootEvent();
+    await writer.writeLead(WORKSPACE_ID, plain, continuedView());
+    expect(records.size).toBe(2);
   });
 });
 

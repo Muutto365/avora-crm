@@ -118,6 +118,29 @@ Directories:
     read the booking's view separately, so the later write may carry the
     earlier view. The next status change corrects it.
   - An opportunity a person deleted is left alone, apart from closing notes.
+  - **One move, one opportunity:** a customer who changes the date gets a new
+    lead, and the event then names the first one (`data.opportunity_lead`).
+    All of them write to the first lead's opportunity, for the tenants of
+    `commercial-state/`; for others the field is not read. Opportunities made
+    before are not merged: one that a later lead already had stays as it is,
+    for people to close.
+    - `data.opportunity_open: true` on a closing, or on a booking cancelled,
+      dropped or not shown up for: something else of the move is open, and it is
+      not closed or lost. A note says so. A move that was won, or waited
+      for review, by the booking that ended shows what its other booking is;
+      with none it is open again, in the stage before that booking or in
+      `PRICE_SEEN`. A stage that a person set since stays.
+    - An older event of a booking that has ended leaves the stage to the event
+      of its end.
+    - A later lead whose first opportunity is in the trash gets its own. When
+      people gave the sale up (`LOST`) and the customer goes on with a later
+      lead after that, it is opened again (not by an event from before the
+      record was last changed); claims, restrictions and the pause stay.
+    - Date, name and amount follow the newest lead while they still are what
+      an event wrote, as its notes tell. What a person changed stays, and so
+      does an amount from before the notes told the price.
+    - A move that is won, or whose booking waits for review, keeps its stage
+      when the customer looks at an agreement again.
   - **Answers:** 200 written, 202 an event it does not act on, 400
     malformed, 401 or 403 the caller, 404 no workspace for the tenant, 413
     too large, 422 final (with a code), 503 try again.
