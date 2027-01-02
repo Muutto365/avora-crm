@@ -119,6 +119,9 @@ export const SALES_FIELDS: Record<'company' | 'person', SalesField[]> = {
 // events only, and never taken back.
 export const OPPORTUNITY_PARTNER_REQUEST_FIELD = 'partnerRequest';
 
+export const isPartnerOpportunity = (opportunity: object | null): boolean =>
+  (opportunity as Record<string, unknown> | null)?.[OPPORTUNITY_PARTNER_REQUEST_FIELD] === true;
+
 // Apart from SALES_FIELDS: only a workspace that gets such requests has it.
 export const PARTNER_REQUEST_FIELDS: WantedFields = {
   opportunity: [

@@ -19,6 +19,9 @@ import {
   type OpportunityKey,
   VersionConflictError,
 } from 'src/engine/avora/commercial-state/commercial-state.store';
+import { AvoraSalesDecisionOutcomeEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision-outcome.entity';
+import { AvoraSalesDecisionEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision.entity';
+import { AvoraSalesExperimentEntity } from 'src/engine/avora/sales-decisions/avora-sales-experiment.entity';
 
 const CLAIMERS = Array.from({ length: 12 }, (_, index) => `person-${index}`);
 
@@ -80,9 +83,12 @@ describeWithDatabase('CommercialStateStore on Postgres', () => {
   beforeAll(async () => {
     jest.useRealTimers();
     database = await createTestDatabase([
+      AvoraSalesExperimentEntity,
       AvoraErasedOpportunityEntity,
       AvoraOpportunityCommercialChangeEntity,
       AvoraOpportunityCommercialStateEntity,
+      AvoraSalesDecisionEntity,
+      AvoraSalesDecisionOutcomeEntity,
     ]);
     await migrate(database.dataSource);
     store = new CommercialStateStore(database.dataSource);

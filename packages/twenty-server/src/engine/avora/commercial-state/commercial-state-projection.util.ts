@@ -32,6 +32,11 @@ export type CommercialProjection = {
   resolutionUntil: string | null;
   resolutionUntilReason: UntilReason | null;
   contactRestrictions: ContactRestriction[];
+  // Somebody has to read an answer before anything is automated again.
+  needsPerson: boolean;
+  // The customer answered, and no person has settled it since. Apart from the
+  // resolution: nothing that is observed or happens lifts it.
+  replyUnsettled: boolean;
   promiseTaskRef: string | null;
 };
 
@@ -175,6 +180,9 @@ export const projectCommercialState = (
     intent: projectIntent(active),
     ...projectResolution(active),
     contactRestrictions: projectRestrictions(active),
+    // No change recorded so far is an answer.
+    needsPerson: false,
+    replyUnsettled: false,
     promiseTaskRef: newestOf(active, ['set_promise']).newest?.taskRef ?? null,
   };
 };

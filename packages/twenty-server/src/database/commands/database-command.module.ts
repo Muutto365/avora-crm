@@ -27,6 +27,7 @@ import { FeatureFlagModule } from 'src/engine/core-modules/feature-flag/feature-
 import { FileModule } from 'src/engine/core-modules/file/file.module';
 import { PublicDomainModule } from 'src/engine/core-modules/public-domain/public-domain.module';
 import { TwentyConfigModule } from 'src/engine/core-modules/twenty-config/twenty-config.module';
+import { AvoraCommercialStateModule } from 'src/engine/avora/commercial-state/avora-commercial-state.module';
 import { UserSessionModule } from 'src/engine/core-modules/user-session/user-session.module';
 import { UpgradeStatusCommand } from 'src/engine/core-modules/upgrade/commands/upgrade-status.command';
 import { UpgradeModule } from 'src/engine/core-modules/upgrade/upgrade.module';
@@ -85,6 +86,7 @@ import { MessagingImportManagerModule } from 'src/modules/messaging/message-impo
     UpgradeModule,
     SecretEncryptionRotationModule,
     UserSessionModule,
+    AvoraCommercialStateModule,
   ],
   providers: [
     DataSeedWorkspaceCommand,

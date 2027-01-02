@@ -19,6 +19,16 @@ export type LiveFields = {
   ownerId: string | null;
   isDeleted: boolean;
   doNotContact: boolean | null;
+  isPartnerRequest: boolean;
+};
+
+// No record yet: a lead can be asked about before its own event has arrived.
+export const NO_RECORD: LiveFields = {
+  stage: null,
+  ownerId: null,
+  isDeleted: false,
+  doNotContact: null,
+  isPartnerRequest: false,
 };
 
 const NOTHING_KNOWN = projectCommercialState([]);
@@ -52,6 +62,9 @@ export const buildSnapshot = (
         : { type: 'none', subject: null, claimed_at: null },
     contact_restriction:
       known.contactRestrictions.length > 0 ? known.contactRestrictions : ['none'],
+    needs_person: known.needsPerson,
+    reply_unsettled: known.replyUnsettled,
+    partner_request: live.isPartnerRequest,
     do_not_contact: live.doNotContact,
     promise_ref: known.promiseTaskRef,
   };

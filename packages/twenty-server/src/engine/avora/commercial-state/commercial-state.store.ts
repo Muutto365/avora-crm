@@ -4,7 +4,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
 
 import { isDefined } from 'twenty-shared/utils';
-import { DataSource, type EntityManager } from 'typeorm';
+import { DataSource, type EntityManager, In, MoreThan } from 'typeorm';
 import { v5 } from 'uuid';
 
 import { AvoraErasedOpportunityEntity } from 'src/engine/avora/commercial-state/avora-erased-opportunity.entity';
@@ -17,12 +17,23 @@ import {
   isObservationTool,
   withoutSource,
 } from 'src/engine/avora/commercial-state/commercial-state.types';
+import { AvoraSalesDecisionOutcomeEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision-outcome.entity';
+import { AvoraSalesDecisionEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision.entity';
+import { AvoraSalesExperimentEntity } from 'src/engine/avora/sales-decisions/avora-sales-experiment.entity';
+import { type MessageKind } from 'src/engine/avora/sales-decisions/sales.types';
 
 export type OpportunityKey = { workspaceId: string; opportunityId: string };
 
 export type Claim = { subject: string; claimedAt: Date };
 
-export type ClaimResult = { isHeldByCaller: boolean; claim: Claim };
+// A message that was approved before the claim, and may be on its way.
+export type MessageInFlight = { decisionId: string; kind: MessageKind; expiresAt: Date };
+
+export type ClaimResult = {
+  isHeldByCaller: boolean;
+  claim: Claim;
+  messagesInFlight: MessageInFlight[];
+};
 
 export type ReleaseResult = { isReleased: true } | { isReleased: false; claim: Claim };
 
@@ -69,6 +80,32 @@ const isSameChange = (
   existing.taskRef === change.taskRef &&
   existing.supersedesId === change.supersedesId;
 
+const ensureState = async (manager: EntityManager, key: OpportunityKey): Promise<void> => {
+  await manager
+    .createQueryBuilder()
+    .insert()
+    .into(AvoraOpportunityCommercialStateEntity)
+    .values({ ...key })
+    .orIgnore()
+    // The defaults would be written back into the key.
+    .updateEntity(false)
+    .execute();
+};
+
+// Every decision about one sale takes this row first, so they happen one after
+// another and each sees the one before.
+export const lockState = async (
+  manager: EntityManager,
+  key: OpportunityKey,
+): Promise<AvoraOpportunityCommercialStateEntity> => {
+  await ensureState(manager, key);
+
+  return manager.findOneOrFail(AvoraOpportunityCommercialStateEntity, {
+    where: key,
+    lock: { mode: 'pessimistic_write' },
+  });
+};
+
 // All that is kept of a workspace, with the workspace: no foreign key clears it.
 export const eraseWorkspace = async (
   dataSource: DataSource,
@@ -77,6 +114,9 @@ export const eraseWorkspace = async (
   await dataSource.transaction(async (manager) => {
     await manager.delete(AvoraOpportunityCommercialStateEntity, { workspaceId });
     await manager.delete(AvoraErasedOpportunityEntity, { workspaceId });
+    // A version of an experiment is deleted in no other way.
+    await manager.query(`SELECT set_config('avora.erased_workspace', $1, true)`, [workspaceId]);
+    await manager.delete(AvoraSalesExperimentEntity, { workspaceId });
   });
 };
 
@@ -106,7 +146,7 @@ export class CommercialStateStore {
   async claim(key: OpportunityKey, subject: string): Promise<ClaimResult> {
     for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
       const result = await this.dataSource.transaction(async (manager) => {
-        await this.ensureState(manager, key);
+        await ensureState(manager, key);
 
         const { affected } = await manager
           .createQueryBuilder()
@@ -121,11 +161,19 @@ export class CommercialStateStore {
           await this.recordOwnership(manager, state, 'claim', subject);
         }
 
-        return readClaim(state);
+        const claim = readClaim(state);
+
+        return isDefined(claim)
+          ? {
+              isHeldByCaller: claim.subject === subject,
+              claim,
+              messagesInFlight: await this.messagesInFlight(manager, key),
+            }
+          : undefined;
       });
 
       if (isDefined(result)) {
-        return { isHeldByCaller: result.subject === subject, claim: result };
+        return result;
       }
       // Released between the update and the read: free again.
     }
@@ -171,12 +219,7 @@ export class CommercialStateStore {
     }
 
     return this.dataSource.transaction(async (manager) => {
-      await this.ensureState(manager, key);
-
-      const state = await manager.findOneOrFail(AvoraOpportunityCommercialStateEntity, {
-        where: key,
-        lock: { mode: 'pessimistic_write' },
-      });
+      const state = await lockState(manager, key);
       const version = Number(state.version);
       const now = new Date();
       const outcomes: ChangeOutcome[] = [];
@@ -224,16 +267,61 @@ export class CommercialStateStore {
     });
   }
 
-  private async ensureState(manager: EntityManager, key: OpportunityKey): Promise<void> {
-    await manager
-      .createQueryBuilder()
-      .insert()
-      .into(AvoraOpportunityCommercialStateEntity)
-      .values({ ...key })
-      .orIgnore()
-      // The defaults would be written back into the key.
-      .updateEntity(false)
-      .execute();
+  async isErased(key: OpportunityKey): Promise<boolean> {
+    return this.dataSource.manager.existsBy(AvoraErasedOpportunityEntity, key);
+  }
+
+  async workspaceIds(): Promise<string[]> {
+    const rows: { workspaceId: string }[] = await this.dataSource.query(
+      `SELECT "workspaceId" FROM "core"."avoraOpportunityCommercialState"
+       UNION SELECT "workspaceId" FROM "core"."avoraSalesExperiment"
+       UNION SELECT "workspaceId" FROM "core"."avoraErasedOpportunity"`,
+    );
+
+    return rows.map(({ workspaceId }) => workspaceId);
+  }
+
+  async eraseWorkspace(workspaceId: string): Promise<void> {
+    await eraseWorkspace(this.dataSource, workspaceId);
+  }
+
+  // Old enough that its record should be there, or erased once already. In the
+  // order of their ids, those after the last one seen.
+  async findOverdue(
+    workspaceId: string,
+    { createdBefore, after, limit }: { createdBefore: Date; after: string; limit: number },
+  ): Promise<string[]> {
+    const rows: { opportunityId: string }[] = await this.dataSource.query(
+      `SELECT state."opportunityId"
+         FROM "core"."avoraOpportunityCommercialState" state
+         LEFT JOIN "core"."avoraErasedOpportunity" erased
+           ON erased."workspaceId" = state."workspaceId"
+          AND erased."opportunityId" = state."opportunityId"
+        WHERE state."workspaceId" = $1 AND state."opportunityId" > $2
+          AND (state."createdAt" < $3 OR erased."opportunityId" IS NOT NULL)
+        ORDER BY state."opportunityId" LIMIT $4`,
+      [workspaceId, after, createdBefore, limit],
+    );
+
+    return rows.map(({ opportunityId }) => opportunityId);
+  }
+
+  private async messagesInFlight(
+    manager: EntityManager,
+    key: OpportunityKey,
+  ): Promise<MessageInFlight[]> {
+    const decisions = await manager.findBy(AvoraSalesDecisionEntity, {
+      ...key,
+      action: In(['SEND', 'SUBSTITUTE']),
+      expiresAt: MoreThan(new Date()),
+    });
+    const settled = await manager.findBy(AvoraSalesDecisionOutcomeEntity, {
+      decisionId: In(decisions.map(({ id }) => id)),
+    });
+
+    return decisions
+      .filter(({ id }) => !settled.some(({ decisionId }) => decisionId === id))
+      .map(({ id, kind, expiresAt }) => ({ decisionId: id, kind, expiresAt }));
   }
 
   private async recordOne(

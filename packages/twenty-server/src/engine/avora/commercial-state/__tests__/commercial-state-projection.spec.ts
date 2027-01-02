@@ -28,6 +28,8 @@ describe('projectCommercialState', () => {
       resolutionUntil: null,
       resolutionUntilReason: null,
       contactRestrictions: [],
+      needsPerson: false,
+      replyUnsettled: false,
       promiseTaskRef: null,
     });
   });
@@ -51,6 +53,8 @@ describe('projectCommercialState', () => {
         resolutionUntil: '2027-02-01',
         resolutionUntilReason: 'keys',
         contactRestrictions: ['sms_only'],
+        needsPerson: false,
+        replyUnsettled: false,
         promiseTaskRef: null,
       });
     }

@@ -45,8 +45,8 @@ const listSourceFiles = (directory: string): string[] =>
 // pinned so that the review cannot be skipped.
 const PINNED_PUBLIC_ENDPOINT_FILES = [
   'engine/avora/booking-events/booking-events.controller.ts',
-  'engine/avora/commercial-state/commercial-state-service.controller.ts',
   'engine/avora/provisioning/avora-provisioning.controller.ts',
+  'engine/avora/sales-decisions/sales-service.controller.ts',
   'engine/core-modules/application/application-marketplace/marketplace-public.resolver.ts',
   'engine/core-modules/application/application-oauth/controllers/oauth-discovery.controller.ts',
   'engine/core-modules/application/application-oauth/controllers/oauth-registration.controller.ts',
@@ -109,8 +109,15 @@ describe('public endpoints', () => {
       ],
       ['BookingEventsController', ['receive']],
       [
-        'CommercialStateServiceController',
-        ['readState', 'recordObservations', 'setPromise'],
+        'SalesServiceController',
+        [
+          'readState',
+          'recordObservations',
+          'setPromise',
+          'assign',
+          'decide',
+          'recordOutcome',
+        ],
       ],
     ]);
   });

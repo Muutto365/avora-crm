@@ -4,7 +4,7 @@ import { ServiceTokenVerifier } from 'src/engine/avora/booking-events/service-to
 import { parseOidcBearerConfig } from 'src/engine/avora/identity/oidc-bearer.config';
 import { parseTenantList } from 'src/engine/avora/identity/tenant-list.util';
 
-const parseList = (value: string | undefined): string[] =>
+export const parseList = (value: string | undefined): string[] =>
   (value ?? '')
     .split(',')
     .map((entry) => entry.trim())

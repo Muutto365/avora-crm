@@ -46,6 +46,7 @@ import {
   withoutRecipient,
 } from 'src/engine/avora/booking-events/booking-view.client';
 import {
+  isPartnerOpportunity,
   OPPORTUNITY_PARTNER_REQUEST_FIELD,
   PARTNER_REQUEST_FIELDS,
   PERSON_DO_NOT_CONTACT_FIELD,
@@ -448,9 +449,6 @@ type LeadDecision = LeadOutcome | 'reopened';
 type StageChange = { stage?: string; line?: string };
 
 type PartnerCompany = { id: string; name: string | null };
-
-export const isPartnerOpportunity = (opportunity: object | null): boolean =>
-  (opportunity as Record<string, unknown> | null)?.[OPPORTUNITY_PARTNER_REQUEST_FIELD] === true;
 
 // What one event writes to one opportunity.
 type OpportunityWrite = {
