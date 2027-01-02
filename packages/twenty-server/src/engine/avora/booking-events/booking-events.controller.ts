@@ -45,10 +45,7 @@ import {
   parseEventProducers,
   ServiceTokenVerifier,
 } from 'src/engine/avora/booking-events/service-token.verifier';
-import {
-  CommercialStateService,
-  OpportunityNotFoundError,
-} from 'src/engine/avora/commercial-state/commercial-state.service';
+import { CommercialStateService } from 'src/engine/avora/commercial-state/commercial-state.service';
 import { parseOidcBearerConfig } from 'src/engine/avora/identity/oidc-bearer.config';
 import {
   type MessageEvent,
@@ -364,14 +361,11 @@ export class BookingEventsController {
     try {
       await this.salesMessages.receive(workspaceId, event);
     } catch (error) {
-      // Erased while it was written: there is nobody left to keep it for.
-      if (!(error instanceof OpportunityNotFoundError)) {
-        this.logger.error(
-          `Message event ${event.id} not written: ${error instanceof Error ? error.name : 'error'}`,
-        );
+      this.logger.error(
+        `Message event ${event.id} not written: ${error instanceof Error ? error.name : 'error'}`,
+      );
 
-        throw new ServiceUnavailableException();
-      }
+      throw new ServiceUnavailableException();
     }
 
     this.logger.log(`Message event ${event.id} (${event.name}) written`);

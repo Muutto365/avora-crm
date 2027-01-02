@@ -200,6 +200,20 @@ describe('projectCommercialState', () => {
       expect(project(settled, possible).needsPerson).toBe(true);
     });
 
+    it('only needs a person when it may be of another sale', () => {
+      const declined = decided('set_resolution', 'declined', '09:00');
+      const ambiguous = replied('10:00', 'ambiguous');
+
+      expect(project(declined, ambiguous)).toEqual({ ...project(declined), needsPerson: true });
+      expect(
+        project(
+          declined,
+          ambiguous,
+          decided('remove_contact_restriction', 'no_automated', '11:00'),
+        ),
+      ).toEqual(project(declined));
+    });
+
     it('keeps an opt-out through what the customer says later', () => {
       const smsOnly = observed('record_contact_preference', 'sms_only', '11:00');
 

@@ -1,8 +1,15 @@
 import { Injectable } from '@nestjs/common';
 
 import { opportunityIdForLead } from 'src/engine/avora/booking-events/booking-event.util';
-import { CommercialStateService } from 'src/engine/avora/commercial-state/commercial-state.service';
-import { withoutSource } from 'src/engine/avora/commercial-state/commercial-state.types';
+import {
+  CommercialStateService,
+  OpportunityNotFoundError,
+} from 'src/engine/avora/commercial-state/commercial-state.service';
+import { type OpportunityKey } from 'src/engine/avora/commercial-state/commercial-state.store';
+import {
+  type CommercialChange,
+  withoutSource,
+} from 'src/engine/avora/commercial-state/commercial-state.types';
 import { type MessageEvent } from 'src/engine/avora/sales-decisions/message-event.util';
 import { SalesStore } from 'src/engine/avora/sales-decisions/sales.store';
 
@@ -25,24 +32,58 @@ export class SalesMessagesService {
       return;
     }
 
-    await this.commercialState.recordOfLead(
+    if (event.name === 'ambiguous') {
+      const opportunityIds = new Set(
+        event.candidates.map(({ reference }) => opportunityIdForLead(reference)),
+      );
+
+      for (const opportunityId of opportunityIds) {
+        await this.record({ workspaceId, opportunityId }, event, {
+          // The same message is one change of each.
+          idempotencyKey: `message:${event.messageId}:ambiguous:${opportunityId}`,
+          kind: 'reply_received',
+          code: 'ambiguous',
+        });
+      }
+
+      return;
+    }
+
+    await this.record(
       { workspaceId, opportunityId: opportunityIdForLead(event.lead.reference) },
-      [
+      event,
+      {
+        idempotencyKey: `message:${event.messageId}:${event.name}`,
+        kind: event.name === 'received' ? 'reply_received' : 'opted_out',
+        code: event.name === 'received' && event.isPossibleOptOut ? 'possible_opt_out' : null,
+      },
+    );
+  }
+
+  private async record(
+    key: OpportunityKey,
+    { messageRef, occurredAt }: MessageEvent,
+    change: Pick<CommercialChange, 'idempotencyKey' | 'kind' | 'code'>,
+  ): Promise<void> {
+    try {
+      await this.commercialState.recordOfLead(key, [
         {
           ...withoutSource,
-          idempotencyKey: `message:${event.messageId}:${event.name}`,
-          kind: event.name === 'received' ? 'reply_received' : 'opted_out',
-          code:
-            event.name === 'received' && event.isPossibleOptOut ? 'possible_opt_out' : null,
+          ...change,
           until: null,
           untilReason: null,
           taskRef: null,
           actor: OWN_ACTOR,
-          occurredAt: event.occurredAt,
-          sourceRef: event.messageRef,
+          occurredAt,
+          sourceRef: messageRef,
           supersedesId: null,
         },
-      ],
-    );
+      ]);
+    } catch (error) {
+      // Erased while it was written: there is nobody left to keep it for.
+      if (!(error instanceof OpportunityNotFoundError)) {
+        throw error;
+      }
+    }
   }
 }

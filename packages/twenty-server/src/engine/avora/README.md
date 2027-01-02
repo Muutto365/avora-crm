@@ -180,7 +180,8 @@ Directories:
     (`awaiting_us`) until something says what it was; one that may be an
     opt-out needs a person (`needs_person`), who settles it by adding or
     removing `no_automated`, or taking the answer back; an opt-out sets `no_automated`. An answer
-    that could belong to two sales changes neither.
+    that could belong to several sales only sets `needs_person` on each; one
+    that belongs to none known changes nothing.
 - `provisioning/`: `PUT /internal/avora/v1/tenants/{tenant_id}`, the only
   way a workspace is created. It is idempotent per tenant, requires an
   `Idempotency-Key`, and is authenticated by a static token read from the

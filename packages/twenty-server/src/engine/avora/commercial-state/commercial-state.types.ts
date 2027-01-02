@@ -123,7 +123,8 @@ export type DecisionInputs = {
   ownership: Ownership;
   // Every one that holds, or "none" alone: never empty.
   contact_restriction: ContactRestriction[] | ['none'];
-  // An answer that may be an opt-out, which a person has not settled yet.
+  // An answer that may be an opt-out, or may be another sale's, which a person
+  // has not settled yet.
   needs_person: boolean;
   // null: there is no contact record to ask, or it has no such field.
   do_not_contact: boolean | null;
