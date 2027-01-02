@@ -1,4 +1,5 @@
 import { BookingEventsController } from 'src/engine/avora/booking-events/booking-events.controller';
+import { CommercialStateServiceController } from 'src/engine/avora/commercial-state/commercial-state-service.controller';
 import { AvoraProvisioningController } from 'src/engine/avora/provisioning/avora-provisioning.controller';
 import { ApplicationOAuthResolver } from 'src/engine/core-modules/application/application-oauth/application-oauth.resolver';
 import { AuthResolver } from 'src/engine/core-modules/auth/auth.resolver';
@@ -40,6 +41,12 @@ export const PUBLIC_ENDPOINT_ALLOWLIST: ReadonlyMap<
   // Booking events from listed services, each behind its own service
   // account token.
   [BookingEventsController, ['receive']],
+  // The commercial state of an opportunity, for listed services, each behind
+  // its own service account token.
+  [
+    CommercialStateServiceController,
+    ['readState', 'recordObservations', 'setPromise'],
+  ],
 ]);
 
 // Sign-in is the identity provider's. Of upstream's sign-in, sign-up,

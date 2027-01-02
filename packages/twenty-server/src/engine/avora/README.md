@@ -121,6 +121,54 @@ Directories:
   - **Answers:** 200 written, 202 an event it does not act on, 400
     malformed, 401 or 403 the caller, 404 no workspace for the tenant, 413
     too large, 422 final (with a code), 503 try again.
+- `commercial-state/`: what is known of a sale beside its stage: what the
+  customer means (`intent`), whether anything is waiting for an answer
+  (`resolution`), how they may be contacted (`contact_restriction`), who has
+  taken the customer on (`ownership`) and the task a promise became
+  (`promise_ref`). Each stands on its own; a lead can be open and resolved.
+  Two core tables hold it: the state, and the append-only history it is
+  derived from. Neither holds a customer's words: an observation is a code,
+  the reference of its source, and where in it the phrase is. A hash sent
+  along is not kept: an answer of one word can be guessed from it.
+  - **Off** unless the tenant is in `AVORA_COMMERCIAL_STATE_TENANTS`
+    (comma-separated UUIDs; anything else stops boot). Off, every route
+    answers 404 `not_enabled`.
+  - **Services,** each with its own service account (as in
+    `booking-events/`), from lists of their own, under
+    `/internal/avora/v1/opportunities/{id}/`:
+    `GET commercial-state` (`AVORA_COMMERCIAL_STATE_READERS`),
+    `POST observations` and `PUT promise`
+    (`AVORA_COMMERCIAL_STATE_WRITERS`).
+  - **People,** with their own token and their role's rights to
+    opportunities; never an API key: `GET commercial-history`, `POST claim`,
+    `POST release`, `POST corrections`. Who may not read people gets
+    `do_not_contact: null` and a digest made without it.
+  - **The digest** covers every decision input, also those people change
+    without this module knowing: the stage, the owner, the trash and the
+    contact's `doNotContact` (null when there is no contact to ask). A
+    decision made on another digest is stale. So is one on another version:
+    each batch that records something new, each claim and each release raises
+    it by one.
+  - **Order of arrival decides nothing.** The state is derived from the whole
+    history by when things happened, so a late event cannot undo a newer
+    decision. At the same moment a person outranks an observation, and
+    observations that contradict each other leave the intent `unknown` and
+    the resolution `awaiting_us`. Contact restrictions add up, and only a
+    person lifts one, by its name or by taking back the change that set it: a
+    correction never replaces the list. They lift only what was recorded
+    before they decided, and a service that supersedes an observation lifts
+    none. A lead opened again clears the intent and the resolution, not the
+    restrictions or the claim. A time ahead of this server's counts as now.
+  - **Once:** an observation is known by its source, the
+    extractor's revision, the tool and the span. Sent again it is
+    `duplicate`; with another meaning, or for another opportunity,
+    `conflict`, and the first stands.
+  - **A claim** is one conditional update. The others get 409
+    `claimed_by_other` with the holder. Somebody else's claim is released only
+    by naming its holder (`held_by`), and the history says who did it.
+  - **Erasure:** it goes with the opportunity and with the workspace, whether
+    the feature is on or off. The id of an erased opportunity is kept, so that
+    nothing which arrives late starts it over.
 - `provisioning/`: `PUT /internal/avora/v1/tenants/{tenant_id}`, the only
   way a workspace is created. It is idempotent per tenant, requires an
   `Idempotency-Key`, and is authenticated by a static token read from the

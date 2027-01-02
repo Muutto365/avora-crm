@@ -45,6 +45,7 @@ import {
   parseEventProducers,
   ServiceTokenVerifier,
 } from 'src/engine/avora/booking-events/service-token.verifier';
+import { CommercialStateService } from 'src/engine/avora/commercial-state/commercial-state.service';
 import { parseOidcBearerConfig } from 'src/engine/avora/identity/oidc-bearer.config';
 import { parseTenantList } from 'src/engine/avora/identity/tenant-list.util';
 import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
@@ -164,6 +165,7 @@ export class BookingEventsController {
     private readonly workspaceRepository: Repository<WorkspaceEntity>,
     private readonly writer: BookingCrmWriterService,
     private readonly settings: BookingEventsSettings,
+    private readonly commercialState: CommercialStateService,
   ) {}
 
   @Post()
@@ -423,6 +425,14 @@ export class BookingEventsController {
 
     try {
       result = await this.writer.writeLead(workspaceId, event, view.view);
+
+      if (event.name === 'reopened' && view.view.status === 'open') {
+        await this.commercialState.recordReopened(
+          event.lead.tenantId,
+          { workspaceId, opportunityId: result.opportunityId },
+          event,
+        );
+      }
     } catch (error) {
       this.logger.error(
         `Lead event ${event.id} not written: ${error instanceof Error ? error.name : 'error'}`,

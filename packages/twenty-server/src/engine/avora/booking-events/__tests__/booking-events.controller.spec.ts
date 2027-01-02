@@ -17,6 +17,7 @@ import {
   type LeadViewResult,
 } from 'src/engine/avora/booking-events/booking-view.client';
 import { type ServiceVerificationResult } from 'src/engine/avora/booking-events/service-token.verifier';
+import { type CommercialStateService } from 'src/engine/avora/commercial-state/commercial-state.service';
 import { type WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
 
 const TENANT_A = '1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
@@ -148,14 +149,16 @@ const setUp = ({
     takesPartnerRequestsOf: (tenantId: string) => partnerRequestTenants.includes(tenantId),
   } as unknown as BookingEventsSettings;
   const findOne = jest.fn().mockResolvedValue(workspace);
+  const recordReopened = jest.fn().mockResolvedValue(undefined);
   const controller = new BookingEventsController(
     { findOne } as unknown as Repository<WorkspaceEntity>,
     { write, writeLead } as unknown as BookingCrmWriterService,
     settings,
+    { recordReopened } as unknown as CommercialStateService,
   );
   const response = { status: jest.fn() } as unknown as Response;
 
-  return { controller, response, read, write, findOne, settings, readLead, writeLead };
+  return { controller, response, read, write, findOne, settings, readLead, recordReopened, writeLead };
 };
 
 describe('BookingEventsController', () => {
@@ -376,6 +379,35 @@ describe('BookingEventsController and leads', () => {
       });
     },
   );
+
+  it('tells the commercial state of a lead opened again, and only then', async () => {
+    const body = leadEventBody();
+    const reopened = { ...body, type: 'com.example.booking.lead.reopened' };
+    const { controller, recordReopened, response } = setUp();
+
+    await controller.receive(request(body), response);
+    expect(recordReopened).not.toHaveBeenCalled();
+
+    await controller.receive(request(reopened), response);
+    expect(recordReopened).toHaveBeenCalledTimes(1);
+    expect(recordReopened).toHaveBeenCalledWith(
+      TENANT_A,
+      { workspaceId: 'workspace-a', opportunityId: 'opportunity-lead' },
+      expect.objectContaining({ id: body.id, name: 'reopened' }),
+    );
+  });
+
+  it('has a reopening sent again when its commercial state is not written', async () => {
+    const { controller, recordReopened, response } = setUp();
+
+    recordReopened.mockRejectedValue(new Error('down'));
+    await expect(
+      controller.receive(
+        request({ ...leadEventBody(), type: 'com.example.booking.lead.reopened' }),
+        response,
+      ),
+    ).rejects.toMatchObject({ status: 503 });
+  });
 
   describe('of a partner’s request', () => {
     const customer = `crm:${TENANT_A}:company/5b1f0c7e-2a3d-4e5f-8a9b-0c1d2e3f4a5b`;
