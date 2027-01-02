@@ -49,8 +49,11 @@ describe('parseMessageEvent', () => {
     });
     // A delivery is of a message, whoever it was to.
     expect(parseMessageEvent(event('delivered', { correlation: undefined }), PREFIX)).toMatchObject(
-      { event: { name: 'delivered' } },
+      { event: { name: 'delivered', lead: { reference: LEAD } } },
     );
+    expect(
+      parseMessageEvent(event('delivered', { caller_ref: 'kajo:task/1' }), PREFIX),
+    ).toMatchObject({ event: { name: 'delivered', lead: undefined } });
   });
 
   it.each([
@@ -84,6 +87,16 @@ describe('parseMessageEvent', () => {
     expect(
       parseMessageEvent(event('received', { ...ambiguous, candidates: [LEAD] }), PREFIX),
     ).toMatchObject({ event: { name: 'ambiguous' } });
+  });
+
+  it('says which of them should have named a lead', () => {
+    expect(parseMessageEvent(event('opted_out', { caller_ref: null }), PREFIX)).toMatchObject({
+      kind: 'ignored',
+      isFault: true,
+    });
+    expect(
+      parseMessageEvent(event('opted_out', { correlation: 'none' }), PREFIX),
+    ).not.toHaveProperty('isFault');
   });
 
   it('leaves alone what it does not act on', () => {

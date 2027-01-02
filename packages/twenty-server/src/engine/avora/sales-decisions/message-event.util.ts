@@ -43,12 +43,13 @@ export type MessageEvent = {
   | { name: 'opted_out'; lead: LeadReference }
   // An answer or an opt-out of one of these, and nobody can tell which.
   | { name: 'ambiguous'; candidates: LeadReference[] }
-  | { name: 'delivered' }
+  | { name: 'delivered'; lead: LeadReference | undefined }
 );
 
 export type ParsedMessageEvent =
   | { kind: 'message'; event: MessageEvent }
-  | { kind: 'ignored'; reason: string; type: string }
+  // isFault: it should have named a sale, and an answer may have been lost.
+  | { kind: 'ignored'; reason: string; type: string; isFault?: true }
   | { kind: 'invalid'; reason: string };
 
 const MESSAGE_REFERENCE_PATTERN =
@@ -119,7 +120,12 @@ export const parseMessageEvent = (
   };
 
   if (name === 'delivered') {
-    return { kind: 'message', event: { ...message, name } };
+    const sentFor = parseLeadReference(data.caller_ref);
+
+    return {
+      kind: 'message',
+      event: { ...message, name, lead: sentFor?.tenantId === tenantId ? sentFor : undefined },
+    };
   }
 
   if (data.correlation === 'ambiguous') {
@@ -136,7 +142,12 @@ export const parseMessageEvent = (
   const lead = data.correlation === 'matched' ? parseLeadReference(data.caller_ref) : undefined;
 
   if (!isDefined(lead)) {
-    return { kind: 'ignored', reason: 'message of no single lead', type };
+    return {
+      kind: 'ignored',
+      reason: 'message of no single lead',
+      type,
+      ...(data.correlation === 'matched' ? { isFault: true as const } : {}),
+    };
   }
 
   if (lead.tenantId !== tenantId) {

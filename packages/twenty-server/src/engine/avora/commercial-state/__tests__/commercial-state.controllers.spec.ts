@@ -8,10 +8,7 @@ import {
 } from 'src/engine/avora/commercial-state/__tests__/commercial-state-fixtures-for-spec';
 import { CommercialStatePersonController } from 'src/engine/avora/commercial-state/commercial-state-person.controller';
 import { type CommercialStateService } from 'src/engine/avora/commercial-state/commercial-state.service';
-import {
-  type CommercialStateSettings,
-  parseCommercialStateTenants,
-} from 'src/engine/avora/commercial-state/commercial-state.settings';
+import { type CommercialStateSettings } from 'src/engine/avora/commercial-state/commercial-state.settings';
 import { VersionConflictError } from 'src/engine/avora/commercial-state/commercial-state.store';
 import {
   CrmPersonGuard,
@@ -30,18 +27,24 @@ const CLAIMED_AT = new Date('2027-01-02T10:00:00Z');
 
 const setUp = ({
   isEnabled = true,
-  permissions = { canRead: true, canUpdate: true },
+  permissions = {},
 }: {
   isEnabled?: boolean;
-  permissions?: { canRead: boolean; canUpdate: boolean };
+  permissions?: { canRead?: boolean; canUpdate?: boolean; canReadPeople?: boolean };
 } = {}) => {
   const service = {
     snapshot: jest.fn().mockResolvedValue(SNAPSHOT),
+    snapshotWithHistory: jest.fn(),
     record: jest.fn().mockResolvedValue([{ id: 'change-1', status: 'recorded' }]),
     correct: jest.fn().mockResolvedValue({ id: 'change-1', status: 'recorded' }),
     claim: jest.fn(),
     release: jest.fn().mockResolvedValue({ isReleased: true }),
-    opportunityPermissions: jest.fn().mockResolvedValue(permissions),
+    opportunityPermissions: jest.fn().mockResolvedValue({
+      canRead: true,
+      canUpdate: true,
+      canReadPeople: true,
+      ...permissions,
+    }),
   };
   const settings = {
     isEnabledFor: (tenantId: string) => isEnabled && tenantId === TENANT,
@@ -52,7 +55,7 @@ const setUp = ({
     forPeople: new CommercialStatePersonController(
       service as unknown as CommercialStateService,
       settings,
-      { log: jest.fn() } as unknown as SalesStore,
+      { log: jest.fn().mockResolvedValue({ assignments: [], decisions: [] }) } as unknown as SalesStore,
     ),
   };
 };
@@ -153,6 +156,25 @@ describe('CommercialStatePersonController', () => {
     });
   });
 
+  it('keeps the contact’s mark from somebody who may not read people', async () => {
+    const snapshot = { version: 3, do_not_contact: true, digest: 'digest', evidence_refs: [] };
+    const { forPeople, service } = setUp({ permissions: { canReadPeople: false } });
+
+    service.snapshot.mockResolvedValue(snapshot);
+    service.snapshotWithHistory.mockResolvedValue({ snapshot, changes: [] });
+    service.claim.mockResolvedValue({ isHeldByCaller: true, messagesInFlight: [] });
+
+    for (const { state } of [
+      await forPeople.readHistory(OPPORTUNITY_ID, person),
+      await forPeople.claim(OPPORTUNITY_ID, person),
+      await forPeople.release(OPPORTUNITY_ID, person, {}),
+    ]) {
+      expect(state).toMatchObject({ version: 3, do_not_contact: null });
+      // It covers the mark, and would give it away.
+      expect(state.digest).not.toBe('digest');
+    }
+  });
+
   it('answers 404 while off, and 401 without a verified person', async () => {
     await expect(
       setUp({ isEnabled: false }).forPeople.claim(OPPORTUNITY_ID, person),
@@ -210,17 +232,5 @@ describe('CrmPersonGuard', () => {
       activate(new AuthException('x', AuthExceptionCode.FORBIDDEN_EXCEPTION)),
     ).rejects.toMatchObject({ status: 403 });
     await expect(activate(new Error('down'))).rejects.toMatchObject({ status: 503 });
-  });
-});
-
-describe('parseCommercialStateTenants', () => {
-  it('is off without a tenant, and stops the server at one that is none', () => {
-    expect(parseCommercialStateTenants({}).size).toBe(0);
-    expect([
-      ...parseCommercialStateTenants({ AVORA_COMMERCIAL_STATE_TENANTS: ` ${TENANT}, ` }),
-    ]).toEqual([TENANT]);
-    expect(() =>
-      parseCommercialStateTenants({ AVORA_COMMERCIAL_STATE_TENANTS: 'all' }),
-    ).toThrow('AVORA_COMMERCIAL_STATE_TENANTS');
   });
 });

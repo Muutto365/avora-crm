@@ -74,10 +74,11 @@ const setUp = ({
   const service = {
     snapshotOfLead: jest.fn().mockResolvedValue(SNAPSHOT),
     recordOfLead: jest.fn().mockResolvedValue([{ id: 'change-1', status: 'recorded' }]),
+    isErased: jest.fn().mockResolvedValue(false),
     writeToLead: jest.fn((_: unknown, write: (live: unknown) => unknown) => write(LIVE)),
   };
   const store = {
-    assign: jest.fn(),
+    assign: jest.fn().mockResolvedValue('not_enrolling'),
     decide: jest.fn().mockResolvedValue(DECISION),
     recordOutcome: jest.fn().mockResolvedValue('recorded'),
   };
@@ -229,16 +230,57 @@ describe('SalesServiceController', () => {
     expect(service.recordOfLead).not.toHaveBeenCalled();
   });
 
-  it('says that nobody is enrolled, rather than name a group', async () => {
-    const { controller, store } = setUp();
+  it.each(['not_enrolling', 'already_contacted', 'control_elsewhere'])(
+    'says why a sale is in no group: %s',
+    async (reason) => {
+      const { controller, store } = setUp();
 
-    store.assign.mockResolvedValue(undefined);
+      store.assign.mockResolvedValue(reason);
+      await expect(controller.assign('Bearer assigner', assignment)).resolves.toMatchObject({
+        assignment_id: null,
+        experiment: 'scout_question',
+        arm: null,
+        reason,
+      });
+    },
+  );
+
+  it('draws no group and approves no message for a sale that was erased', async () => {
+    const { controller, service, store } = setUp();
+
+    service.isErased.mockResolvedValue(true);
     await expect(controller.assign('Bearer assigner', assignment)).resolves.toMatchObject({
       assignment_id: null,
-      experiment: 'scout_question',
-      arm: null,
-      reason: 'not_enrolling',
+      reason: 'erased',
     });
+
+    const answer = await controller.decide('Bearer sender', decision);
+
+    expect(answer).toMatchObject({
+      action: 'SUPPRESS',
+      reason: 'erased',
+      template_variant: null,
+      not_before: null,
+      state_version: 0,
+      digest: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    expect((await controller.decide('Bearer sender', decision)).decision_id).toBe(
+      answer.decision_id,
+    );
+    expect(store.assign).not.toHaveBeenCalled();
+    expect(store.decide).not.toHaveBeenCalled();
+  });
+
+  it('takes only a message for what was sent', async () => {
+    const { controller, store } = setUp();
+
+    await expect(
+      controller.recordOutcome('Bearer reporter', MESSAGE_ID, {
+        ...outcome,
+        message_ref: outcome.message_ref.replace(':message/', ':call/'),
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(store.recordOutcome).not.toHaveBeenCalled();
   });
 
   it('hands a decision the live record and the sender’s name', async () => {

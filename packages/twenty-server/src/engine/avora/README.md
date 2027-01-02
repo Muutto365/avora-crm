@@ -31,6 +31,14 @@ Directories:
   (issuer and subject, never email). The tenant's workspace must already
   exist; the person's client role decides their role in it on every request,
   and no role grants nothing.
+- `schema/`: this distribution's own tables, as ordered steps that `upgrade`
+  applies before upstream's sequence. Not upstream's instance commands: a
+  release's sequence resumes after the last step a database has attempted, so
+  a step added to a release already applied never runs, and an earlier image
+  refuses a database whose last step it does not know. Each step is recorded
+  once, where no cursor reads it, so a rollback is the earlier image alone. A
+  released step never changes. `schema-upgrade-test.mjs` upgrades a database
+  that an earlier release made.
 - `closed-auth/`: a global guard that refuses upstream's own sign-in and
   account operations and every tokenless endpoint not on its allowlist.
   Its test pins the allowlist and the set of files that mark handlers as
@@ -93,6 +101,19 @@ Directories:
       customer, when people made somebody else the contact), when the closing
       says the customer asked for it; the closing note says so. It is only ever
       set here, once per closing: a person clears it.
+  - **A partner's request** is taken for the tenants in
+    `AVORA_PARTNER_REQUEST_TENANTS` (comma-separated; empty: none, and its
+    events get 202). It is told by `lead.partner_requested`, by
+    `partner_request` in a lead's event or view, by the view's kind, or by
+    `customer` in a booking's view: the partner company, by its CRM
+    reference. The opportunity goes on that company, found by id only; if it
+    is gone, the note says so and no company is made. It waits in
+    `MANUAL_REVIEW`, and a decline closes it as lost. The person moved is not
+    the customer: who they are is dropped before anything is written, so no
+    contact is made of them. That it is a partner's is stored in the
+    opportunity's field `partnerRequest`, added with the first request, and
+    later events go by it whatever they or people's own edits say. A request
+    the booking service cannot show yet gets 503.
   - **Known limit:** two events of one booking processed at the same time
     read the booking's view separately, so the later write may carry the
     earlier view. The next status change corrects it.
@@ -114,7 +135,8 @@ Directories:
     answers 404 `not_enabled`.
   - **People,** with their own token and their role's rights to
     opportunities; never an API key: `GET commercial-history`, `POST claim`,
-    `POST release`, `POST corrections`.
+    `POST release`, `POST corrections`. Who may not read people gets
+    `do_not_contact: null` and a digest made without it.
   - **The digest** covers every decision input, also those people change
     without this module knowing: the stage, the owner, the trash and the
     contact's `doNotContact` (null when there is no contact to ask). A
@@ -127,8 +149,10 @@ Directories:
     observations that contradict each other leave the intent `unknown` and
     the resolution `awaiting_us`. Contact restrictions add up, and only a
     person lifts one, by its name or by taking back the change that set it: a
-    correction never replaces the list. A lead opened again clears the intent and the resolution, not
-    the restrictions or the claim.
+    correction never replaces the list. They lift only what was recorded
+    before they decided, and a service that supersedes an observation lifts
+    none. A lead opened again clears the intent and the resolution, not the
+    restrictions or the claim. A time ahead of this server's counts as now.
   - **Once:** an observation is known by its source, the
     extractor's revision, the tool and the span. Sent again it is
     `duplicate`; with another meaning, or for another opportunity,
@@ -137,7 +161,11 @@ Directories:
     `claimed_by_other` with the holder. Somebody else's claim is released only
     by naming its holder (`held_by`), and the history says who did it.
   - **Erasure:** it goes with the opportunity and with the workspace, whether
-    the feature is on or off.
+    the feature is on or off. The id of an erased opportunity is kept, with
+    the workspace, so that nothing which arrives late starts it over: no
+    message is approved for it again, also when its record is made anew. A
+    daily job erases what was missed, a state still without a record after a
+    week, and what is left of a deleted workspace.
 - `sales-decisions/`: which group of an experiment a sale is in, and whether
   a sales message may go to its customer now, each with its reason on record.
   On for the tenants of `commercial-state/`.
@@ -151,18 +179,22 @@ Directories:
     (`AVORA_SALES_OUTCOME_CLIENTS`).
   - **By lead:** a sale is named by its lead, whose opportunity id follows
     from the reference, so it can be asked about before its own event arrives.
-    A state still without a record after a week is erased.
+    One that was erased is answered `erased`, and nothing is written of it.
   - **Nothing is sent by default.** `AVORA_SALES_SENDING` lists
     `<tenant>/<kind>` for each channel that may send; without its entry every
-    decision is `SUPPRESS kill_switch`. Turn it on before the sender starts to
-    ask, or its messages are refused for good.
+    decision is `SUPPRESS kill_switch`. It is no answer for good: a sender may
+    ask again later under a new key.
   - **Assignment:** one per sale and experiment, drawn from the lead and the
     experiment, and never changed. `probability` is that of treatment in
-    either group.
+    either group. None is made while nobody is enrolled (`not_enrolling`), once
+    a message of that kind may have gone (`already_contacted`), or for the
+    control group of another enrolling experiment on that kind
+    (`control_elsewhere`), which never gets that kind's treatment.
   - **Experiments** are made with the command `avora:sales-experiment`:
     `define` adds a version that enrols nobody, `enrol` and `pause` switch one.
     The newest version is the one in use. A version is otherwise fixed: the
     database refuses a change, and a sale keeps the version it was drawn under.
+    Every version of one is about the same kind of message.
   - **A decision** is made by the rules in `dispatch-policy.util.ts`, in their
     order, under the lock of the state row, which a claim takes too: either
     the claim stops the message, or the claim's answer names the message
@@ -171,10 +203,14 @@ Directories:
     again under a new key.
   - **Answers to our messages** arrive through `booking-events/`, passed on by
     the booking service. Off unless `AVORA_MESSAGE_EVENT_TYPE_PREFIX` names
-    their type namespace. An answer matched to one lead waits for us
-    (`awaiting_us`) until something says what it was; one that may be an
-    opt-out needs a person (`needs_person`), who settles it by adding or
-    removing `no_automated`, or taking the answer back; an opt-out sets `no_automated`. An answer
+    their type namespace. An answer matched to one lead pauses every
+    automated sales message (`reply_unsettled`) until a person settles it
+    after it was recorded: by setting the resolution, adding or removing
+    `no_automated`, adding `no_contact`, or taking the answer back. Nothing
+    that is observed lifts the pause, nor the customer opening the offer
+    again. One that may be an opt-out needs a person (`needs_person`), who
+    settles it in the same ways but by the resolution; an opt-out sets
+    `no_automated`. An answer
     that could belong to several sales only sets `needs_person` on each; one
     that belongs to none known changes nothing.
 - `provisioning/`: `PUT /internal/avora/v1/tenants/{tenant_id}`, the only

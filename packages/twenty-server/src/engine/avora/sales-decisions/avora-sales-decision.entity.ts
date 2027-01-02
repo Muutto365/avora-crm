@@ -7,8 +7,7 @@ import {
 } from 'src/engine/avora/sales-decisions/sales.types';
 
 // Append-only: a row goes only with its opportunity.
-// The table and its checks are created by the 2.37 instance command
-// add-avora-sales-experiments-and-decisions.
+// The table and its checks are made in engine/avora/schema.
 @Entity({ name: 'avoraSalesDecision', schema: 'core' })
 export class AvoraSalesDecisionEntity {
   @PrimaryColumn({ type: 'uuid' })

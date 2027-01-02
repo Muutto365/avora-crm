@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
+import { isDefined } from 'twenty-shared/utils';
+
 import { opportunityIdForLead } from 'src/engine/avora/booking-events/booking-event.util';
 import {
   CommercialStateService,
@@ -33,7 +35,16 @@ export class SalesMessagesService {
 
   async receive(workspaceId: string, event: MessageEvent): Promise<void> {
     if (event.name === 'delivered') {
-      await this.store.recordDelivered(workspaceId, event.messageRef, event.occurredAt);
+      const isRecorded = await this.store.recordDelivered(workspaceId, {
+        messageRef: event.messageRef,
+        deliveredAt: event.occurredAt,
+        sentFor: isDefined(event.lead) ? opportunityIdForLead(event.lead.reference) : undefined,
+      });
+
+      // Refused, so that it is delivered again.
+      if (!isRecorded) {
+        throw new Error('Delivered before its sending was reported');
+      }
 
       return;
     }

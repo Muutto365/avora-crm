@@ -7,6 +7,7 @@ import { isDefined } from 'twenty-shared/utils';
 import { DataSource, type EntityManager, In, MoreThan } from 'typeorm';
 import { v5 } from 'uuid';
 
+import { AvoraErasedOpportunityEntity } from 'src/engine/avora/commercial-state/avora-erased-opportunity.entity';
 import { AvoraOpportunityCommercialChangeEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-change.entity';
 import { AvoraOpportunityCommercialStateEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-state.entity';
 import { projectCommercialState } from 'src/engine/avora/commercial-state/commercial-state-projection.util';
@@ -18,6 +19,7 @@ import {
 } from 'src/engine/avora/commercial-state/commercial-state.types';
 import { AvoraSalesDecisionOutcomeEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision-outcome.entity';
 import { AvoraSalesDecisionEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision.entity';
+import { AvoraSalesExperimentEntity } from 'src/engine/avora/sales-decisions/avora-sales-experiment.entity';
 import { type MessageKind } from 'src/engine/avora/sales-decisions/sales.types';
 
 export type OpportunityKey = { workspaceId: string; opportunityId: string };
@@ -104,7 +106,21 @@ export const lockState = async (
   });
 };
 
-// The only writer of the two tables. Every change of a state raises its
+// All that is kept of a workspace, with the workspace: no foreign key clears it.
+export const eraseWorkspace = async (
+  dataSource: DataSource,
+  workspaceId: string,
+): Promise<void> => {
+  await dataSource.transaction(async (manager) => {
+    await manager.delete(AvoraOpportunityCommercialStateEntity, { workspaceId });
+    await manager.delete(AvoraErasedOpportunityEntity, { workspaceId });
+    // A version of an experiment is deleted in no other way.
+    await manager.query(`SELECT set_config('avora.erased_workspace', $1, true)`, [workspaceId]);
+    await manager.delete(AvoraSalesExperimentEntity, { workspaceId });
+  });
+};
+
+// The only writer of these tables. Every change of a state raises its
 // version in the transaction that records why.
 @Injectable()
 export class CommercialStateStore {
@@ -205,10 +221,15 @@ export class CommercialStateStore {
     return this.dataSource.transaction(async (manager) => {
       const state = await lockState(manager, key);
       const version = Number(state.version);
+      const now = new Date();
       const outcomes: ChangeOutcome[] = [];
 
       for (const change of changes) {
-        outcomes.push(await this.recordOne(manager, key, change, version + 1));
+        // A sender's clock may run ahead. What it stamped later than now would
+        // beat whatever a person decides until then.
+        const occurredAt = change.occurredAt > now ? now : change.occurredAt;
+
+        outcomes.push(await this.recordOne(manager, key, { ...change, occurredAt }, version + 1));
       }
 
       if (!outcomes.some(({ status }) => status === 'recorded')) {
@@ -231,8 +252,58 @@ export class CommercialStateStore {
     });
   }
 
+  // For good: what arrives later finds that it was erased.
   async erase(key: OpportunityKey): Promise<void> {
-    await this.dataSource.manager.delete(AvoraOpportunityCommercialStateEntity, key);
+    await this.dataSource.transaction(async (manager) => {
+      await manager
+        .createQueryBuilder()
+        .insert()
+        .into(AvoraErasedOpportunityEntity)
+        .values({ ...key })
+        .orIgnore()
+        .updateEntity(false)
+        .execute();
+      await manager.delete(AvoraOpportunityCommercialStateEntity, key);
+    });
+  }
+
+  async isErased(key: OpportunityKey): Promise<boolean> {
+    return this.dataSource.manager.existsBy(AvoraErasedOpportunityEntity, key);
+  }
+
+  async workspaceIds(): Promise<string[]> {
+    const rows: { workspaceId: string }[] = await this.dataSource.query(
+      `SELECT "workspaceId" FROM "core"."avoraOpportunityCommercialState"
+       UNION SELECT "workspaceId" FROM "core"."avoraSalesExperiment"
+       UNION SELECT "workspaceId" FROM "core"."avoraErasedOpportunity"`,
+    );
+
+    return rows.map(({ workspaceId }) => workspaceId);
+  }
+
+  async eraseWorkspace(workspaceId: string): Promise<void> {
+    await eraseWorkspace(this.dataSource, workspaceId);
+  }
+
+  // Old enough that its record should be there, or erased once already. In the
+  // order of their ids, those after the last one seen.
+  async findOverdue(
+    workspaceId: string,
+    { createdBefore, after, limit }: { createdBefore: Date; after: string; limit: number },
+  ): Promise<string[]> {
+    const rows: { opportunityId: string }[] = await this.dataSource.query(
+      `SELECT state."opportunityId"
+         FROM "core"."avoraOpportunityCommercialState" state
+         LEFT JOIN "core"."avoraErasedOpportunity" erased
+           ON erased."workspaceId" = state."workspaceId"
+          AND erased."opportunityId" = state."opportunityId"
+        WHERE state."workspaceId" = $1 AND state."opportunityId" > $2
+          AND (state."createdAt" < $3 OR erased."opportunityId" IS NOT NULL)
+        ORDER BY state."opportunityId" LIMIT $4`,
+      [workspaceId, after, createdBefore, limit],
+    );
+
+    return rows.map(({ opportunityId }) => opportunityId);
   }
 
   private async messagesInFlight(

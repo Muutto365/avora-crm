@@ -23,7 +23,10 @@ import {
   type CommercialStateSnapshot,
   withoutSource,
 } from 'src/engine/avora/commercial-state/commercial-state.types';
-import { PERSON_DO_NOT_CONTACT_FIELD } from 'src/engine/avora/provisioning/sales-fields.service';
+import {
+  isPartnerOpportunity,
+  PERSON_DO_NOT_CONTACT_FIELD,
+} from 'src/engine/avora/provisioning/sales-fields.service';
 import { getWorkspaceContext } from 'src/engine/twenty-orm/storage/orm-workspace-context.storage';
 import { buildSystemAuthContext } from 'src/engine/twenty-orm/utils/build-system-auth-context.util';
 import { WorkspaceOrmManager } from 'src/engine/twenty-orm/workspace-orm.manager';
@@ -36,7 +39,13 @@ export class OpportunityNotFoundError extends Error {}
 
 // A lead's own event arrives within minutes; a state still without a record
 // after this is one whose erasure was missed.
-const RECORD_WAIT_MILLISECONDS = 7 * 24 * 60 * 60 * 1000;
+export const RECORD_WAIT_MILLISECONDS = 7 * 24 * 60 * 60 * 1000;
+
+export type OpportunityPermissions = {
+  canRead: boolean;
+  canUpdate: boolean;
+  canReadPeople: boolean;
+};
 
 @Injectable()
 export class CommercialStateService {
@@ -87,14 +96,25 @@ export class CommercialStateService {
     return buildSnapshot(tenantId, key.opportunityId, live ?? NO_RECORD, state, changes);
   }
 
+  // For good, also when a record was made anew: what the customer had asked for
+  // went with the first.
+  async isErased(key: OpportunityKey): Promise<boolean> {
+    return this.store.isErased(key);
+  }
+
   async writeToLead<TResult>(
     key: OpportunityKey,
     write: (live: LiveFields) => Promise<TResult>,
   ): Promise<TResult> {
     const live = await this.readLive(key);
+
+    if (!isDefined(live) && (await this.store.isErased(key))) {
+      throw new OpportunityNotFoundError();
+    }
+
     const result = await write(live ?? NO_RECORD);
 
-    if (isDefined(live)) {
+    if (isDefined(live) || (await this.store.isErased(key))) {
       await this.assertNotErasedMeanwhile(key);
     }
 
@@ -176,22 +196,28 @@ export class CommercialStateService {
     }
   }
 
-  // What the person's role lets them do with opportunities, as everywhere else
-  // in the CRM.
+  // What the person's role lets them do with opportunities, and see of their
+  // contacts, as everywhere else in the CRM.
   async opportunityPermissions(
     workspaceId: string,
     userWorkspaceId: string,
-  ): Promise<{ canRead: boolean; canUpdate: boolean }> {
+  ): Promise<OpportunityPermissions> {
     return this.workspaceOrmManager.executeInWorkspaceContext(() => {
       const { objectIdByNameSingular, permissionsPerRoleId, userWorkspaceRoleMap } =
         getWorkspaceContext();
       const roleId: string | undefined = userWorkspaceRoleMap[userWorkspaceId];
-      const permissions = isDefined(roleId)
-        ? permissionsPerRoleId[roleId]?.[objectIdByNameSingular.opportunity]
-        : undefined;
+      const permissionsOn = (object: string) =>
+        isDefined(roleId)
+          ? permissionsPerRoleId[roleId]?.[objectIdByNameSingular[object]]
+          : undefined;
+      const permissions = permissionsOn('opportunity');
       const canRead = permissions?.canReadObjectRecords === true;
 
-      return { canRead, canUpdate: canRead && permissions?.canUpdateObjectRecords === true };
+      return {
+        canRead,
+        canUpdate: canRead && permissions?.canUpdateObjectRecords === true,
+        canReadPeople: permissionsOn('person')?.canReadObjectRecords === true,
+      };
     }, buildSystemAuthContext(workspaceId));
   }
 
@@ -272,8 +298,7 @@ export class CommercialStateService {
         ownerId: opportunity.ownerId ?? null,
         isDeleted: isDefined(opportunity.deletedAt),
         doNotContact: typeof mark === 'boolean' ? mark : null,
-        isPartnerRequest:
-          isDefined(opportunity.companyId) && !isDefined(opportunity.pointOfContactId),
+        isPartnerRequest: isPartnerOpportunity(opportunity),
       };
     }, buildSystemAuthContext(workspaceId));
   }

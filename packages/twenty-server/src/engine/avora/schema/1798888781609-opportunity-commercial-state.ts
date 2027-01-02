@@ -1,11 +1,10 @@
 import { type QueryRunner } from 'typeorm';
 
-import { RegisteredInstanceCommand } from 'src/engine/core-modules/upgrade/decorators/registered-instance-command.decorator';
 import { type FastInstanceCommand } from 'src/engine/core-modules/upgrade/interfaces/fast-instance-command.interface';
 
-// Added by this distribution (not upstream): what is known of a sale beside
-// its record, and the append-only history it is derived from. Expand-only: two
-// new tables, no existing one is touched, so an older server runs on it.
+// What is known of a sale beside its record, and the append-only history it is
+// derived from. Expand-only: three new tables, no existing one is touched, so an
+// older server runs on it.
 //
 // No column may hold a customer's words: codes, references, offsets and dates
 // only, and the checks hold that line. Nor a hash of them: an answer of one
@@ -13,10 +12,7 @@ import { type FastInstanceCommand } from 'src/engine/core-modules/upgrade/interf
 //
 // No foreign key to core.workspace: a key to an existing table would bind the
 // previous release's deletes. The server clears a deleted workspace's rows.
-@RegisteredInstanceCommand('2.37.0', 1798888781609)
-export class AddAvoraOpportunityCommercialStateFastInstanceCommand
-  implements FastInstanceCommand
-{
+export class OpportunityCommercialStateSchema implements FastInstanceCommand {
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
       `CREATE TABLE IF NOT EXISTS "core"."avoraOpportunityCommercialState" (
@@ -29,6 +25,7 @@ export class AddAvoraOpportunityCommercialStateFastInstanceCommand
         "resolutionUntilReason" text,
         "contactRestrictions" text[] NOT NULL DEFAULT '{}',
         "needsPerson" boolean NOT NULL DEFAULT false,
+        "replyUnsettled" boolean NOT NULL DEFAULT false,
         "promiseTaskRef" text,
         "claimedBySubject" text,
         "claimedAt" TIMESTAMP WITH TIME ZONE,
@@ -89,13 +86,15 @@ export class AddAvoraOpportunityCommercialStateFastInstanceCommand
         CONSTRAINT "PK_avoraOpportunityCommercialChange_id" PRIMARY KEY ("id"),
         CONSTRAINT "UQ_AVORA_COMMERCIAL_CHANGE_IDEMPOTENCY"
           UNIQUE ("workspaceId", "idempotencyKey"),
+        CONSTRAINT "UQ_AVORA_COMMERCIAL_CHANGE_OPPORTUNITY"
+          UNIQUE ("workspaceId", "opportunityId", "id"),
         CONSTRAINT "FK_AVORA_COMMERCIAL_CHANGE_STATE"
           FOREIGN KEY ("workspaceId", "opportunityId")
           REFERENCES "core"."avoraOpportunityCommercialState" ("workspaceId", "opportunityId")
           ON DELETE CASCADE,
         CONSTRAINT "FK_AVORA_COMMERCIAL_CHANGE_SUPERSEDES"
-          FOREIGN KEY ("supersedesId")
-          REFERENCES "core"."avoraOpportunityCommercialChange" ("id"),
+          FOREIGN KEY ("workspaceId", "opportunityId", "supersedesId")
+          REFERENCES "core"."avoraOpportunityCommercialChange" ("workspaceId", "opportunityId", "id"),
         CONSTRAINT "CHK_AVORA_COMMERCIAL_CHANGE_KEY" CHECK (
           "idempotencyKey" ~ '^[A-Za-z0-9._:-]{1,200}$'
         ),
@@ -109,7 +108,31 @@ export class AddAvoraOpportunityCommercialStateFastInstanceCommand
             'reply_received', 'opted_out')
         ),
         CONSTRAINT "CHK_AVORA_COMMERCIAL_CHANGE_CODE" CHECK (
-          "code" IS NULL OR "code" ~ '^[a-z_]{1,32}$'
+          CASE "kind"
+            WHEN 'record_intent' THEN "code" IS NOT NULL
+              AND "code" IN ('interested', 'comparing', 'undecided', 'not_interested')
+            WHEN 'set_intent' THEN "code" IS NOT NULL
+              AND "code" IN ('unknown', 'interested', 'comparing', 'undecided', 'not_interested')
+            WHEN 'record_objection' THEN "code" IS NOT NULL
+              AND "code" IN ('price', 'timing', 'trust', 'scope', 'competitor', 'other')
+            WHEN 'record_blocker' THEN "code" IS NOT NULL
+              AND "code" IN ('keys', 'date_uncertain', 'inventory', 'access', 'other')
+            WHEN 'record_contact_preference' THEN "code" IS NOT NULL
+              AND "code" IN ('sms_only', 'no_calls', 'call_me', 'no_contact')
+            WHEN 'record_outcome' THEN "code" IS NOT NULL
+              AND "code" IN ('awaiting_customer', 'awaiting_us', 'resolved_no_reminder',
+                'independent_decision', 'declined')
+            WHEN 'set_resolution' THEN "code" IS NOT NULL
+              AND "code" IN ('unanswered', 'awaiting_customer', 'awaiting_us',
+                'resolved_no_reminder', 'independent_decision', 'declined')
+            WHEN 'add_contact_restriction' THEN "code" IS NOT NULL
+              AND "code" IN ('no_calls', 'sms_only', 'no_automated', 'no_contact')
+            WHEN 'remove_contact_restriction' THEN "code" IS NOT NULL
+              AND "code" IN ('no_calls', 'sms_only', 'no_automated', 'no_contact')
+            WHEN 'reply_received' THEN "code" IS NULL
+              OR "code" IN ('possible_opt_out', 'ambiguous')
+            ELSE "code" IS NULL
+          END
         ),
         CONSTRAINT "CHK_AVORA_COMMERCIAL_CHANGE_UNTIL_REASON" CHECK (
           "untilReason" IS NULL OR (
@@ -125,7 +148,7 @@ export class AddAvoraOpportunityCommercialStateFastInstanceCommand
         ),
         CONSTRAINT "CHK_AVORA_COMMERCIAL_CHANGE_SOURCE" CHECK (
           "sourceRef" IS NULL
-          OR "sourceRef" ~ '^[a-z][a-z0-9-]*:[0-9a-f-]{36}:[a-z][a-z0-9_]*/[A-Za-z0-9._/-]{1,200}$'
+          OR "sourceRef" ~ '^[a-z][a-z0-9-]{0,62}:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[a-z][a-z0-9_]{0,62}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
         ),
         CONSTRAINT "CHK_AVORA_COMMERCIAL_CHANGE_TURN" CHECK (
           "sourceTurn" IS NULL OR "sourceTurn" >= 0
@@ -147,12 +170,25 @@ export class AddAvoraOpportunityCommercialStateFastInstanceCommand
       )`,
     );
     await queryRunner.query(
-      `CREATE INDEX IF NOT EXISTS "IDX_AVORA_COMMERCIAL_CHANGE_OPPORTUNITY"
-        ON "core"."avoraOpportunityCommercialChange" ("workspaceId", "opportunityId")`,
+      `CREATE INDEX IF NOT EXISTS "IDX_AVORA_COMMERCIAL_CHANGE_SUPERSEDES"
+        ON "core"."avoraOpportunityCommercialChange" ("workspaceId", "opportunityId", "supersedesId")
+        WHERE "supersedesId" IS NOT NULL`,
+    );
+
+    // An event of the sale that arrives after its erasure must not start it
+    // over. The id alone says nothing of the customer.
+    await queryRunner.query(
+      `CREATE TABLE IF NOT EXISTS "core"."avoraErasedOpportunity" (
+        "workspaceId" uuid NOT NULL,
+        "opportunityId" uuid NOT NULL,
+        "erasedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+        CONSTRAINT "PK_avoraErasedOpportunity" PRIMARY KEY ("workspaceId", "opportunityId")
+      )`,
     );
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.query(`DROP TABLE IF EXISTS "core"."avoraErasedOpportunity"`);
     await queryRunner.query(
       `DROP TABLE IF EXISTS "core"."avoraOpportunityCommercialChange"`,
     );

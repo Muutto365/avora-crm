@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 import { commercialStateChecks } from './commercial-state-test.mjs';
+import { testSchemaUpgrade } from './schema-upgrade-test.mjs';
 import { assertServerBinding, orgToken, staffToken, startKeyServer, TENANT_A, TENANT_B, TENANT_STAFF } from './test-issuer.mjs';
 
 const BASE_URL = process.env.BASE_URL ?? 'http://localhost:3000';
@@ -642,6 +643,8 @@ const closedSurfaceChecks = async () => {
 
   const cookieOnly = await request('/rest/companies', { method: 'GET', headers: { Cookie: 'twenty-session=anything' } });
   check('a session cookie is not a credential (401)', cookieOnly.status === 401, cookieOnly);
+
+  await testSchemaUpgrade({ check, tenantId: TENANT_A, provisioningToken: PROVISIONING_TOKEN });
 };
 
 assertServerBinding();
