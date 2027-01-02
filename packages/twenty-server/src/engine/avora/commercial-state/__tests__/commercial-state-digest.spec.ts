@@ -21,8 +21,7 @@ const INPUTS: DecisionInputs = {
   resolution_until: null,
   resolution_until_reason: null,
   ownership: { type: 'none', subject: null, claimed_at: null },
-  contact_restriction: 'none',
-  contact_restrictions: [],
+  contact_restriction: ['none'],
   do_not_contact: false,
   promise_ref: null,
 };
@@ -40,8 +39,7 @@ const ANOTHER: { [TKey in keyof DecisionInputs]: unknown } = {
   resolution_until: '2027-02-01',
   resolution_until_reason: 'keys',
   ownership: { type: 'human', subject: 'person-1', claimed_at: '2027-01-02T10:00:00.000Z' },
-  contact_restriction: 'sms_only',
-  contact_restrictions: ['sms_only'],
+  contact_restriction: ['sms_only'],
   do_not_contact: null,
   promise_ref: `kajo:${TENANT}:task/TEH-12`,
 };
@@ -95,7 +93,7 @@ describe('buildSnapshot', () => {
     promiseTaskRef: null,
     claimedBySubject: null,
     claimedAt: null,
-  } as AvoraOpportunityCommercialStateEntity;
+  } as unknown as AvoraOpportunityCommercialStateEntity;
   const snapshot = (overrides: Partial<LiveFields> = {}) =>
     buildSnapshot(TENANT, OPPORTUNITY_ID, { ...live, ...overrides }, state, []);
 
@@ -110,7 +108,7 @@ describe('buildSnapshot', () => {
     expect(snapshot(overrides).digest).not.toBe(snapshot().digest);
   });
 
-  it('answers every restriction that holds, and the strictest by itself', () => {
+  it('answers every restriction that holds', () => {
     expect(
       buildSnapshot(
         TENANT,
@@ -120,8 +118,7 @@ describe('buildSnapshot', () => {
         [],
       ),
     ).toMatchObject({
-      contact_restriction: 'no_automated',
-      contact_restrictions: ['no_calls', 'no_automated'],
+      contact_restriction: ['no_calls', 'no_automated'],
     });
   });
 
@@ -137,8 +134,7 @@ describe('buildSnapshot', () => {
       version: 0,
       intent: 'unknown',
       resolution: 'unanswered',
-      contact_restriction: 'none',
-      contact_restrictions: [],
+      contact_restriction: ['none'],
       ownership: { type: 'none', subject: null, claimed_at: null },
       evidence_refs: [],
     });

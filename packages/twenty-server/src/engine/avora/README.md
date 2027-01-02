@@ -102,7 +102,7 @@ Directories:
     too large, 422 final (with a code), 503 try again.
 - `commercial-state/`: what is known of a sale beside its stage: what the
   customer means (`intent`), whether anything is waiting for an answer
-  (`resolution`), how they may be contacted (`contact_restrictions`), who has
+  (`resolution`), how they may be contacted (`contact_restriction`), who has
   taken the customer on (`ownership`) and the task a promise became
   (`promise_ref`). Each stands on its own; a lead can be open and resolved.
   Two core tables hold it: the state, and the append-only history it is
@@ -126,8 +126,8 @@ Directories:
     decision. At the same moment a person outranks an observation, and
     observations that contradict each other leave the intent `unknown` and
     the resolution `awaiting_us`. Contact restrictions add up, and only a
-    person lifts any: all by deciding `none`, or one by taking back the change
-    that set it. A lead opened again clears the intent and the resolution, not
+    person lifts one, by its name or by taking back the change that set it: a
+    correction never replaces the list. A lead opened again clears the intent and the resolution, not
     the restrictions or the claim.
   - **Once:** an observation is known by its source, the
     extractor's revision, the tool and the span. Sent again it is

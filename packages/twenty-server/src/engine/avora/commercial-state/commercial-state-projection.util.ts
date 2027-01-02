@@ -127,25 +127,22 @@ const projectResolution = (
   };
 };
 
-// Each one asked for adds to those that hold, in the order of their list. Only
-// a person lifts any: all of them by deciding "none", or one by taking back
-// the change that set it.
-const projectRestrictions = (changes: readonly ProjectableChange[]): ContactRestriction[] => {
-  const lifted = changes
-    .filter(({ kind, code }) => kind === 'set_contact_restriction' && code === 'none')
-    .pop();
-  const asked = new Set(
-    changes
-      .filter(
-        (change) =>
-          ['record_contact_preference', 'set_contact_restriction'].includes(change.kind) &&
-          (!isDefined(lifted) || byTimeThenAuthority(change, lifted) > 0),
-      )
-      .map(({ code }) => code),
-  );
+const RESTRICTION_KINDS: readonly ChangeKind[] = [
+  'record_contact_preference',
+  'add_contact_restriction',
+  'remove_contact_restriction',
+];
 
-  return CONTACT_RESTRICTIONS.filter((restriction) => asked.has(restriction));
-};
+// Each one asked for adds to those that hold, in the order of their list. Only
+// a person lifts one: by removing it, or by taking back the change that set it.
+const projectRestrictions = (changes: readonly ProjectableChange[]): ContactRestriction[] =>
+  CONTACT_RESTRICTIONS.filter((restriction) => {
+    const newest = changes
+      .filter(({ kind, code }) => RESTRICTION_KINDS.includes(kind) && code === restriction)
+      .pop();
+
+    return isDefined(newest) && newest.kind !== 'remove_contact_restriction';
+  });
 
 // The state is derived from the whole history, never stepped from the last
 // state: an observation that arrives late takes its place in time and cannot

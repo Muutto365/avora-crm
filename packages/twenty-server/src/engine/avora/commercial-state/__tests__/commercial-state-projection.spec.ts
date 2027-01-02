@@ -113,7 +113,7 @@ describe('projectCommercialState', () => {
   it('lets observations tighten the contact restriction, and only a person loosen it', () => {
     const noContact = observed('record_contact_preference', 'no_contact', '09:00');
     const callMe = observed('record_contact_preference', 'call_me', '10:00');
-    const cleared = decided('set_contact_restriction', 'none', '11:00');
+    const cleared = decided('remove_contact_restriction', 'no_contact', '11:00');
 
     expect(project(noContact, callMe).contactRestrictions).toEqual(['no_contact']);
     expect(project(noContact, callMe, cleared).contactRestrictions).toEqual([]);
@@ -128,7 +128,7 @@ describe('projectCommercialState', () => {
       ...observed('record_contact_preference', 'no_calls', '09:00'),
       id: 'no-calls',
     };
-    const noAutomated = decided('set_contact_restriction', 'no_automated', '10:00');
+    const noAutomated = decided('add_contact_restriction', 'no_automated', '10:00');
     const smsOnly = observed('record_contact_preference', 'sms_only', '11:00');
 
     for (const order of permutations([noCalls, noAutomated, smsOnly])) {
@@ -139,13 +139,12 @@ describe('projectCommercialState', () => {
       ]);
     }
 
-    expect(
-      project(
-        noCalls,
-        noAutomated,
-        decided('retract', null, '12:00', { supersedesId: 'no-calls' }),
-      ).contactRestrictions,
-    ).toEqual(['no_automated']);
+    for (const lifted of [
+      decided('retract', null, '12:00', { supersedesId: 'no-calls' }),
+      decided('remove_contact_restriction', 'no_calls', '12:00'),
+    ]) {
+      expect(project(noCalls, noAutomated, lifted).contactRestrictions).toEqual(['no_automated']);
+    }
   });
 
   it('drops what was superseded, and what it superseded stays dropped', () => {

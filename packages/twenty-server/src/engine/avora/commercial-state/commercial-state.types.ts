@@ -52,7 +52,8 @@ export type ChangeKind =
   | ObservationTool
   | 'set_intent'
   | 'set_resolution'
-  | 'set_contact_restriction'
+  | 'add_contact_restriction'
+  | 'remove_contact_restriction'
   | 'set_promise'
   | 'retract'
   | 'claim'
@@ -106,9 +107,8 @@ export type DecisionInputs = {
   resolution_until: string | null;
   resolution_until_reason: UntilReason | null;
   ownership: Ownership;
-  // The strictest of those that hold, for a reader that wants one.
-  contact_restriction: ContactRestriction | 'none';
-  contact_restrictions: ContactRestriction[];
+  // Every one that holds, or "none" alone: never empty.
+  contact_restriction: ContactRestriction[] | ['none'];
   // null: there is no contact record to ask, or it has no such field.
   do_not_contact: boolean | null;
   promise_ref: string | null;

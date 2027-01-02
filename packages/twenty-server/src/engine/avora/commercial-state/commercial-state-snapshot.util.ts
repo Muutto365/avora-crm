@@ -63,8 +63,7 @@ export const buildSnapshot = (
           }
         : { type: 'none', subject: null, claimed_at: null },
     contact_restriction:
-      known.contactRestrictions[known.contactRestrictions.length - 1] ?? 'none',
-    contact_restrictions: known.contactRestrictions,
+      known.contactRestrictions.length > 0 ? known.contactRestrictions : ['none'],
     do_not_contact: live.doNotContact,
     promise_ref: known.promiseTaskRef,
   };
