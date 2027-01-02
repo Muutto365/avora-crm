@@ -99,6 +99,7 @@ export const lockState = async (
 
   return manager.findOneOrFail(AvoraOpportunityCommercialStateEntity, {
     where: key,
+    lock: { mode: 'pessimistic_write' },
   });
 };
 
