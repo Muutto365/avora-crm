@@ -353,6 +353,48 @@ describe('lead events', () => {
   });
 });
 
+describe('partner move request events', () => {
+  const lead = `booking:${TENANT}:lead/moving/7c2e9a10-4b3d-4f6e-9a1b-2c3d4e5f6a7b`;
+  const companyId = '5b1f0c7e-2a3d-4e5f-8a9b-0c1d2e3f4a5b';
+  const customer = `crm:${TENANT}:company/${companyId}`;
+  const parse = (data: Record<string, unknown>) =>
+    parseBookingEvent(
+      event({
+        type: 'com.example.booking.lead.partner_requested',
+        subject: lead,
+        data: {
+          lead,
+          module: 'moving',
+          occurred_at: '2026-12-16T09:00:00Z',
+          actor: 'human:partner-1',
+          recipient: { role: 'service_recipient', marketing: false },
+          ...data,
+        },
+      }),
+      PREFIX,
+      'com.example.booking.lead.',
+    );
+
+  it('read the partner company as the customer', () => {
+    expect(parse({ customer })).toMatchObject({
+      kind: 'lead',
+      event: {
+        name: 'partner_requested',
+        customer: { reference: customer, tenantId: TENANT, companyId },
+      },
+    });
+  });
+
+  it.each([
+    ['none', undefined],
+    ['a person', `crm:${TENANT}:person/${companyId}`],
+    ['another tenant’s company', `crm:7a8b9c0d-1e2f-4a3b-9c5d-6e7f8a9b0c1d:company/${companyId}`],
+    ['a name', 'Testi Oy'],
+  ])('are refused when the customer is %s', (_, value) => {
+    expect(parse({ customer: value })).toEqual({ kind: 'invalid', reason: 'customer' });
+  });
+});
+
 describe('business removal request events', () => {
   it('reads lead.b2b_requested under the lead prefix', () => {
     const lead = `booking:${TENANT}:lead/removal/7c2e9a10-4b3d-4f6e-9a1b-2c3d4e5f6a7b`;

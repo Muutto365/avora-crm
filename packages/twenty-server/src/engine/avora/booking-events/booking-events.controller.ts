@@ -39,7 +39,10 @@ import {
 import {
   type BookingViewClient,
   BookingViewClients,
+  type LeadViewResult,
   parseBookingViewClients,
+  partnerViewFromEvent,
+  withoutRecipient,
 } from 'src/engine/avora/booking-events/booking-view.client';
 import {
   parseEventProducers,
@@ -321,13 +324,60 @@ export class BookingEventsController {
     return { viewClient, workspaceId: workspace.id };
   }
 
+  // The lead's view. A partner's request may have none: its event then says
+  // enough to write it, and to close it once it was written here.
+  private async readLeadView(
+    event: LeadEvent,
+    viewClient: BookingViewClient,
+    workspaceId: string,
+  ): Promise<LeadViewResult> {
+    const result = await viewClient.readLead(event.lead.module, event.lead.leadId);
+
+    if (result.ok) {
+      // By the event alone it is a partner's, whatever the view calls it.
+      return isDefined(event.customer)
+        ? {
+            ok: true,
+            view: withoutRecipient.lead(
+              result.view,
+              result.view.customer ?? event.customer.reference,
+            ),
+          }
+        : result;
+    }
+
+    if (result.retryable || result.code !== 'lead_not_found') {
+      return result;
+    }
+
+    if (isDefined(event.customer)) {
+      return { ok: true, view: partnerViewFromEvent(event, 'open', event.customer.reference) };
+    }
+
+    if (event.name !== 'closed') {
+      return result;
+    }
+
+    let customer: string | undefined;
+
+    try {
+      customer = await this.writer.partnerCustomerOfLead(workspaceId, event.lead.reference);
+    } catch {
+      return { ok: false, retryable: true, reason: 'the lead could not be looked up' };
+    }
+
+    return isDefined(customer)
+      ? { ok: true, view: partnerViewFromEvent(event, 'closed', customer) }
+      : result;
+  }
+
   private async receiveLead(
     event: LeadEvent,
     viewClient: BookingViewClient,
     workspaceId: string,
     response: Response,
   ) {
-    const view = await viewClient.readLead(event.lead.module, event.lead.leadId);
+    const view = await this.readLeadView(event, viewClient, workspaceId);
 
     // Not every kind of lead has a view: closing one that has none is nothing
     // to act on, not a failed delivery.
@@ -363,6 +413,14 @@ export class BookingEventsController {
 
     if (view.view.lead !== event.lead.reference) {
       throw new UnprocessableEntityException('lead_mismatch');
+    }
+
+    if (
+      isDefined(event.customer) &&
+      isDefined(view.view.customer) &&
+      event.customer.reference !== view.view.customer
+    ) {
+      throw new UnprocessableEntityException('customer_mismatch');
     }
 
     // The booking service may let go of a closing once its event has

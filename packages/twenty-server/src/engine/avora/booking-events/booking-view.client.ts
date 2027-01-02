@@ -6,6 +6,8 @@ import {
   type BookingModule,
   INVISIBLE_CHARACTERS,
   isUuid,
+  type LeadEvent,
+  parseCompanyReference,
   parseLeadReference,
 } from 'src/engine/avora/booking-events/booking-event.util';
 
@@ -51,6 +53,9 @@ export type BookingView = {
   // The lead the booking converted from, kept by the booking service for
   // good: a booking event writes to that lead's opportunity.
   lead: string | null;
+  // The CRM company that is the customer, when it is not the contact: a
+  // partner's booking, whose contact is only the person moved.
+  customer?: string | null;
 };
 
 // How a person closed a lead. The note lives on the customer's record here;
@@ -67,7 +72,7 @@ export type LeadClosing = {
 // price range and the inspection the business asked for.
 export type LeadView = {
   lead: string;
-  kind: 'agreement' | 'b2b_request' | null;
+  kind: 'agreement' | 'b2b_request' | 'partner_request' | null;
   module: BookingModule;
   status: 'open' | 'converted' | 'closed';
   // The booking the lead converted to, when it did.
@@ -87,6 +92,8 @@ export type LeadView = {
   inspection: { date: string; window: string | null } | null;
   // null: the lead is not closed. Absent: a booking service that does not say.
   closing?: LeadClosing | null;
+  // The CRM company that is the customer of a partner's request.
+  customer?: string | null;
 };
 
 type FailedRead =
@@ -355,6 +362,52 @@ export const isCalendarDate = (value: unknown): value is string => {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 };
 
+// The person a partner has moved is not our customer. Who they are stops here,
+// before anything that writes could take them for the contact.
+const NO_CONTACT = { name: null, email: null, phone: null };
+
+export const withoutRecipient = {
+  booking: (view: BookingView, customer: string): BookingView => ({
+    ...view,
+    customer,
+    contact: { ...NO_CONTACT, phone_as_typed: null },
+  }),
+  lead: (view: LeadView, customer: string | null): LeadView => ({
+    ...view,
+    kind: 'partner_request',
+    customer,
+    contact: NO_CONTACT,
+    marketing_consent: null,
+  }),
+};
+
+// What an event alone says of a partner's request, for a booking service that
+// has no view of one.
+export const partnerViewFromEvent = (
+  event: LeadEvent,
+  status: LeadView['status'],
+  customer: string,
+): LeadView => ({
+  lead: event.lead.reference,
+  kind: 'partner_request',
+  module: event.lead.module,
+  status,
+  booking: null,
+  contact: NO_CONTACT,
+  move_date: null,
+  quoted_price: null,
+  route: null,
+  size: null,
+  has_additional_details: null,
+  open_count: null,
+  marketing_consent: null,
+  company: null,
+  price_range: null,
+  inspection: null,
+  closing: null,
+  customer,
+});
+
 // undefined: the view is malformed.
 export const parseBookingView = (body: unknown): BookingView | undefined => {
   if (!isRecord(body) || typeof body.booking !== 'string') {
@@ -380,11 +433,19 @@ export const parseBookingView = (body: unknown): BookingView | undefined => {
     return undefined;
   }
 
+  // Refused whole: read as absent, it would make the person moved the customer.
+  const hasCustomer = isDefined(body.customer);
+  const customer = hasCustomer ? parseCompanyReference(body.customer) : undefined;
+
+  if (hasCustomer && customer === undefined) {
+    return undefined;
+  }
+
   const contact = isRecord(body.contact) ? body.contact : {};
   const price = isRecord(body.quoted_price) ? body.quoted_price : undefined;
   const route = isRecord(body.route) ? body.route : undefined;
 
-  return {
+  const view: BookingView = {
     booking: body.booking,
     module: body.module,
     status: stringOrNull(body.status),
@@ -419,6 +480,8 @@ export const parseBookingView = (body: unknown): BookingView | undefined => {
     admin_url: stringOrNull(body.admin_url),
     lead: lead?.reference ?? null,
   };
+
+  return customer === undefined ? view : withoutRecipient.booking(view, customer.reference);
 };
 
 const priceOrNull = (value: unknown) =>
@@ -489,9 +552,17 @@ export const parseLeadView = (body: unknown): LeadView | undefined => {
     return undefined;
   }
 
+  const isPartnerRequest = body.kind === 'partner_request';
+  const hasCustomer = isPartnerRequest && isDefined(body.customer);
+  const customer = hasCustomer ? parseCompanyReference(body.customer) : undefined;
+
+  if (hasCustomer && customer === undefined) {
+    return undefined;
+  }
+
   const contact = isRecord(body.contact) ? body.contact : {};
 
-  return {
+  const view: LeadView = {
     lead: body.lead as string,
     kind: body.kind === 'agreement' || body.kind === 'b2b_request' ? body.kind : null,
     module: body.module,
@@ -537,6 +608,10 @@ export const parseLeadView = (body: unknown): LeadView | undefined => {
         : null,
     ...(body.closing === undefined ? {} : { closing: closing ?? null }),
   };
+
+  return isPartnerRequest
+    ? withoutRecipient.lead(view, customer?.reference ?? null)
+    : view;
 };
 
 export const bookingViewUrl = (

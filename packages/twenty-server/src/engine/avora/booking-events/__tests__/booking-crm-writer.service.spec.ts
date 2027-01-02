@@ -1556,6 +1556,164 @@ describe('BookingCrmWriterService and leads', () => {
   });
 });
 
+describe('BookingCrmWriterService and partner move requests', () => {
+  const COMPANY_ID = '5b1f0c7e-2a3d-4e5f-8a9b-0c1d2e3f4a5b';
+  const CUSTOMER = `crm:${TENANT}:company/${COMPANY_ID}`;
+  const NO_CONTACT = { name: null, email: null, phone: null };
+  const partnerView = (overrides: Partial<LeadView> = {}): LeadView =>
+    makeLeadView({
+      kind: 'partner_request',
+      customer: CUSTOMER,
+      contact: NO_CONTACT,
+      marketing_consent: null,
+      ...overrides,
+    });
+  const declined = (id = '0193a5b2-0000-7000-8000-000000000041'): LeadEvent => ({
+    ...leadEvent('closed', id),
+    outcome: 'lost',
+  });
+  const setUpPartner = (company: Record<string, unknown> | null = { id: COMPANY_ID, name: 'Kumppani Oy' }) => {
+    const context = setUp();
+
+    context.repository(CompanyWorkspaceEntity).findOne.mockImplementation(
+      async ({ where }: { where: { id: string } }) => (where.id === COMPANY_ID ? company : null),
+    );
+
+    return context;
+  };
+  const expectNobodyNew = ({ repository }: ReturnType<typeof setUp>) => {
+    expect(repository(CompanyWorkspaceEntity).insert).not.toHaveBeenCalled();
+    expect(repository(CompanyWorkspaceEntity).update).not.toHaveBeenCalled();
+    expect(repository(PersonWorkspaceEntity).insert).not.toHaveBeenCalled();
+    expect(repository(PersonWorkspaceEntity).update).not.toHaveBeenCalled();
+  };
+
+  it('puts the request on the partner’s own company, waiting for review, with no contact', async () => {
+    const context = setUpPartner();
+
+    await context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+
+    const record = context.records.get(LEAD_OPPORTUNITY_ID);
+
+    expect(record).toMatchObject({
+      name: 'Moving – 2027-03-01 – Kumppani Oy',
+      companyId: COMPANY_ID,
+      stage: 'MANUAL_REVIEW',
+    });
+    expect(record).not.toHaveProperty('pointOfContactId');
+    expectNobodyNew(context);
+    expect([...context.storedNotes.values()][0]).toMatchObject({
+      title: 'Partner move request',
+      bodyV2: { markdown: expect.stringContaining(`Contracting customer: ${CUSTOMER}`) },
+    });
+  });
+
+  it('makes no company for a partner the CRM does not have, and says so', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const context = setUpPartner(null);
+
+    await context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+
+    expect(context.records.get(LEAD_OPPORTUNITY_ID)).not.toHaveProperty('companyId');
+    expectNobodyNew(context);
+    expect([...context.storedNotes.values()][0].bodyV2.markdown).toContain('link the right one by hand');
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('closes a declined request, and keeps it closed when the request is delivered again', async () => {
+    const { writer, records } = setUpPartner();
+
+    await writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+    await writer.writeLead(
+      WORKSPACE_ID,
+      declined(),
+      partnerView({ status: 'closed', closing: null }),
+    );
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('LOST');
+
+    await writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('LOST');
+  });
+
+  it('starts one that was declined before its event came as lost', async () => {
+    const { writer, records } = setUpPartner();
+
+    await writer.writeLead(
+      WORKSPACE_ID,
+      leadEvent('partner_requested'),
+      partnerView({ status: 'closed', closing: null }),
+    );
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('LOST');
+  });
+
+  it('writes the accepted booking to the same opportunity, still without the person moved', async () => {
+    const context = setUpPartner();
+
+    await context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+    // A booking service that does not say who the customer is.
+    await context.writer.write(
+      WORKSPACE_ID,
+      bookingEvent('created'),
+      makeView({ lead: LEAD_REFERENCE }),
+    );
+
+    expect(context.records.size).toBe(1);
+    expect(context.records.get(LEAD_OPPORTUNITY_ID)).toMatchObject({
+      stage: 'CUSTOMER',
+      companyId: COMPANY_ID,
+    });
+    expect(context.records.get(LEAD_OPPORTUNITY_ID)).not.toHaveProperty('pointOfContactId');
+    expectNobodyNew(context);
+    expect(JSON.stringify([...context.storedNotes.values()])).not.toMatch(/asiakas@|040 123/);
+  });
+
+  it('knows a partner’s booking by its customer when no lead was written', async () => {
+    const context = setUpPartner();
+
+    await context.writer.write(WORKSPACE_ID, bookingEvent('created'), makeView({ customer: CUSTOMER }));
+    expect(context.stored.record).toMatchObject({
+      name: 'Moving – 2027-03-01 – Kumppani Oy',
+      companyId: COMPANY_ID,
+    });
+    expectNobodyNew(context);
+  });
+
+  it('does not mark the partner’s own people when the person moved wants no contact', async () => {
+    const context = setUpPartner();
+
+    await context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+    context.records.set(LEAD_OPPORTUNITY_ID, {
+      ...context.records.get(LEAD_OPPORTUNITY_ID),
+      pointOfContactId: 'partner-person',
+    });
+    context.repository(PersonWorkspaceEntity).findOne.mockResolvedValue({ id: 'partner-person' });
+    await context.writer.writeLead(
+      WORKSPACE_ID,
+      declined(),
+      partnerView({
+        status: 'closed',
+        closing: { note: null, closed_at: new Date().toISOString(), do_not_contact: true },
+      }),
+    );
+    expect(context.repository(PersonWorkspaceEntity).update).not.toHaveBeenCalled();
+  });
+
+  it('tells a partner’s lead from any other by what was written', async () => {
+    const { writer } = setUpPartner();
+
+    await expect(writer.partnerCustomerOfLead(WORKSPACE_ID, LEAD_REFERENCE)).resolves.toBeUndefined();
+    await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+    await expect(writer.partnerCustomerOfLead(WORKSPACE_ID, LEAD_REFERENCE)).resolves.toBeUndefined();
+    await writer.writeLead(
+      WORKSPACE_ID,
+      leadEvent('partner_requested', '0193a5b2-0000-7000-8000-000000000042'),
+      partnerView(),
+    );
+    await expect(writer.partnerCustomerOfLead(WORKSPACE_ID, LEAD_REFERENCE)).resolves.toBe(CUSTOMER);
+  });
+});
+
 describe('BookingCrmWriterService and business removal requests', () => {
   const B2B_LEAD = `booking:${TENANT}:lead/removal/7c2e9a10-4b3d-4f6e-9a1b-2c3d4e5f6a7b`;
   const B2B_OPPORTUNITY_ID = opportunityIdForLead(B2B_LEAD);

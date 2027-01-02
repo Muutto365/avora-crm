@@ -145,14 +145,15 @@ const setUp = ({
     leadTypePrefix: leadTypePrefix ?? undefined,
   } as unknown as BookingEventsSettings;
   const findOne = jest.fn().mockResolvedValue(workspace);
+  const partnerCustomerOfLead = jest.fn().mockResolvedValue(undefined);
   const controller = new BookingEventsController(
     { findOne } as unknown as Repository<WorkspaceEntity>,
-    { write, writeLead } as unknown as BookingCrmWriterService,
+    { write, writeLead, partnerCustomerOfLead } as unknown as BookingCrmWriterService,
     settings,
   );
   const response = { status: jest.fn() } as unknown as Response;
 
-  return { controller, response, read, write, findOne, settings, readLead, writeLead };
+  return { controller, response, read, write, findOne, settings, readLead, partnerCustomerOfLead, writeLead };
 };
 
 describe('BookingEventsController', () => {
@@ -373,6 +374,91 @@ describe('BookingEventsController and leads', () => {
       });
     },
   );
+
+  describe('of a partner’s request', () => {
+    const customer = `crm:${TENANT_A}:company/5b1f0c7e-2a3d-4e5f-8a9b-0c1d2e3f4a5b`;
+    const noView: LeadViewResult = {
+      ok: false,
+      retryable: false,
+      code: 'lead_not_found',
+      reason: 'x',
+    };
+    const partnerEvent = (name: string, data: Record<string, unknown>) => {
+      const body = leadEventBody();
+
+      return {
+        ...body,
+        type: `com.example.booking.lead.${name}`,
+        data: { ...body.data, ...data },
+      };
+    };
+
+    it('writes it from the event while the booking service has no view of it', async () => {
+      const { controller, response, writeLead } = setUp({ leadViewResult: noView });
+
+      await controller.receive(request(partnerEvent('partner_requested', { customer })), response);
+      expect(writeLead.mock.calls[0][2]).toMatchObject({
+        kind: 'partner_request',
+        status: 'open',
+        customer,
+        contact: { name: null, email: null, phone: null },
+      });
+    });
+
+    it('takes no contact from a view, whatever kind the view says it is', async () => {
+      const { controller, response, writeLead } = setUp();
+
+      await controller.receive(request(partnerEvent('partner_requested', { customer })), response);
+      expect(writeLead.mock.calls[0][2]).toMatchObject({
+        kind: 'partner_request',
+        customer,
+        contact: { name: null, email: null, phone: null },
+        move_date: '2027-03-01',
+      });
+    });
+
+    it('closes a declined one without a view, when it was written here', async () => {
+      const { controller, response, writeLead, partnerCustomerOfLead } = setUp({
+        leadViewResult: noView,
+      });
+
+      partnerCustomerOfLead.mockResolvedValue(customer);
+      await controller.receive(request(partnerEvent('closed', { outcome: 'lost' })), response);
+      expect(partnerCustomerOfLead).toHaveBeenCalledWith('workspace-a', leadReference(TENANT_A));
+      expect(writeLead.mock.calls[0][1]).toMatchObject({ name: 'closed', outcome: 'lost' });
+      expect(writeLead.mock.calls[0][2]).toMatchObject({
+        kind: 'partner_request',
+        status: 'closed',
+        customer,
+      });
+    });
+
+    it('has a decline sent again when it cannot tell whose lead it is', async () => {
+      const { controller, response, partnerCustomerOfLead } = setUp({ leadViewResult: noView });
+
+      partnerCustomerOfLead.mockRejectedValue(new Error('down'));
+      await expect(
+        controller.receive(request(partnerEvent('closed', { outcome: 'lost' })), response),
+      ).rejects.toMatchObject({ status: 503 });
+    });
+
+    it('refuses a view that names another customer', async () => {
+      const { controller, response } = setUp({
+        leadViewResult: {
+          ok: true,
+          view: {
+            ...leadView(),
+            kind: 'partner_request',
+            customer: customer.replace('5b1f', '6b1f'),
+          },
+        },
+      });
+
+      await expect(
+        controller.receive(request(partnerEvent('partner_requested', { customer })), response),
+      ).rejects.toMatchObject({ status: 422, message: 'customer_mismatch' });
+    });
+  });
 
   it('tries a closing again while the view of the closed lead does not carry it', async () => {
     const closing = { note: 'x', closed_at: '2026-12-29T10:00:00.000Z', do_not_contact: false };
