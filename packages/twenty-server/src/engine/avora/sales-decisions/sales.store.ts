@@ -347,7 +347,7 @@ export class SalesStore {
       ({ arm, experimentKey }) => arm === 'control' && enrolling.has(experimentKey),
     );
 
-    return { assignment: control ?? assignments[0] ?? null, isControl: isDefined(control) };
+    return { assignment: assignments[0] ?? null, isControl: isDefined(control) };
   }
 
   // Approved, and nobody has said that it did not go.
