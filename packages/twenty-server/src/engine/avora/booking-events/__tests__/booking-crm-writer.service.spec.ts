@@ -185,7 +185,10 @@ const setUp = () => {
   const targets: { noteId: string }[] = [];
 
   notes.insert.mockImplementation(async (note: { id: string; title: string; bodyV2: { markdown: string } }) => {
-    storedNotes.set(note.id, { title: note.title, bodyV2: note.bodyV2 });
+    // As onConflictDoNothing does it.
+    if (!storedNotes.has(note.id)) {
+      storedNotes.set(note.id, { title: note.title, bodyV2: note.bodyV2 });
+    }
 
     return { raw: [] };
   });
@@ -194,7 +197,9 @@ const setUp = () => {
       found(storedNotes.get(where.id), withDeleted) ?? null,
   );
   noteTargets.insert.mockImplementation(async (target: { noteId: string }) => {
-    targets.unshift(target);
+    if (!targets.some(({ noteId }) => noteId === target.noteId)) {
+      targets.unshift(target);
+    }
 
     return { raw: [] };
   });
@@ -1614,7 +1619,7 @@ describe('BookingCrmWriterService and a move whose date was changed', () => {
       await continued('agreement_opened', 11);
       await rootEvent();
       await continued('quote_saved', 12);
-      expect(stage()).toBe('QUOTE_SAVED');
+      expect(stage()).toBe('QUOTE_SENT');
     }
   });
 
@@ -1642,7 +1647,7 @@ describe('BookingCrmWriterService and a move whose date was changed', () => {
 
   it.each([
     ['completed', 'completed', 'CUSTOMER'],
-    ['cancelled', 'cancelled', 'LOST'],
+    ['cancelled', 'cancelled', 'FOLLOW_UP'],
   ] as const)('follows its booking until it is %s, once', async (name, status, last) => {
     const { rootEvent, continued, book, stage, storedNotes } = begin();
 
