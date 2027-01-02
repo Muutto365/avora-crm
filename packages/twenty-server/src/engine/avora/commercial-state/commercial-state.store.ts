@@ -100,6 +100,7 @@ export class CommercialStateStore {
           .update(AvoraOpportunityCommercialStateEntity)
           .set({ claimedBySubject: subject, claimedAt: () => 'now()', ...nextVersion })
           .where(key)
+          .andWhere('"claimedBySubject" IS NULL')
           .execute();
         const state = await manager.findOneByOrFail(AvoraOpportunityCommercialStateEntity, key);
 

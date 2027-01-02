@@ -23,7 +23,8 @@ const CLAIMERS = Array.from({ length: 12 }, (_, index) => `person-${index}`);
 describeWithDatabase('CommercialStateStore on Postgres', () => {
   let database: TestDatabase;
   let store: CommercialStateStore;
-  const workspaceId = randomUUID();
+  // A new one for each test: a message is one message per workspace.
+  let workspaceId: string;
   const newKey = (): OpportunityKey => ({ workspaceId, opportunityId: randomUUID() });
 
   const stateOf = async (key: OpportunityKey) => {
@@ -86,6 +87,7 @@ describeWithDatabase('CommercialStateStore on Postgres', () => {
 
   beforeEach(() => {
     jest.useRealTimers();
+    workspaceId = randomUUID();
   });
 
   afterAll(async () => {
