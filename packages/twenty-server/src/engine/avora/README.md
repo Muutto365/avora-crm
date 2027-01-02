@@ -158,11 +158,11 @@ Directories:
     ask, or its messages are refused for good.
   - **Assignment:** one per sale and experiment, drawn from the lead and the
     experiment, and never changed. `probability` is that of treatment in
-    either group. A lead that replaces an earlier one
-    (`predecessor_lead_ref`) takes over its assignment.
+    either group.
   - **Experiments** are made with the command `avora:sales-experiment`:
     `define` adds a version that enrols nobody, `enrol` and `pause` switch one.
-    The newest version is the one in use.
+    The newest version is the one in use. A version is otherwise fixed: the
+    database refuses a change, and a sale keeps the version it was drawn under.
   - **A decision** is made by the rules in `dispatch-policy.util.ts`, in their
     order, under the lock of the state row, which a claim takes too: either
     the claim stops the message, or the claim's answer names the message

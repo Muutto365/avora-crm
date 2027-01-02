@@ -31,9 +31,6 @@ export class AvoraSalesAssignmentEntity {
   @Column({ type: 'double precision' })
   probability: number;
 
-  @Column({ type: 'uuid', nullable: true })
-  inheritedFromId: string | null;
-
   @Column({ type: 'timestamptz' })
   occurredAt: Date;
 

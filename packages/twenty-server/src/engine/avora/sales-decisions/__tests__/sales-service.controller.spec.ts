@@ -239,9 +239,6 @@ describe('SalesServiceController', () => {
       arm: null,
       reason: 'not_enrolling',
     });
-    await expect(
-      controller.assign('Bearer assigner', { ...assignment, predecessor_lead_ref: LEAD }),
-    ).rejects.toMatchObject({ status: 400 });
   });
 
   it('hands a decision the live record and the sender’s name', async () => {

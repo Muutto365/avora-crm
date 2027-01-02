@@ -65,7 +65,7 @@ export const decideDispatch = ({
     return suppress('do_not_contact');
   }
 
-  const restrictions = new Set(state.contact_restrictions);
+  const restrictions = new Set<string>(state.contact_restriction);
 
   if (restrictions.has('no_contact')) {
     return suppress('contact_restricted');

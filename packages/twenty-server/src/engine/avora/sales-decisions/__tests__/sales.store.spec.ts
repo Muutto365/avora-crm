@@ -82,10 +82,9 @@ describeWithDatabase('SalesStore on Postgres', () => {
 
     return version;
   };
-  const assign = (opportunityId: string, predecessorId: string | null = null) =>
+  const assign = (opportunityId: string) =>
     store.assign(workspaceId, {
       opportunityId,
-      predecessorId,
       experimentKey: 'scout_question',
       occurredAt: new Date(),
     });
@@ -194,11 +193,54 @@ describeWithDatabase('SalesStore on Postgres', () => {
       expect(messagesInFlight).toMatchObject([{ decisionId: id, kind: 'scout_sms' }]);
     }, 30_000);
 
+    it('makes a claim wait for a decision that is being made', async () => {
+      const [key, other] = [newKey(), newKey()];
+      const idempotencyKey = randomUUID();
+
+      await states.record(key, [observed('record_intent', 'interested', '09:00')]);
+      await states.record(other, [observed('record_intent', 'interested', '09:00')]);
+
+      // The decision has judged, and stands at a key another holds: it is
+      // neither written nor given up.
+      const holder = database.dataSource.createQueryRunner();
+      const pause = () =>
+        new Promise((resolve) => setTimeout(resolve, HEAD_START_MILLISECONDS));
+
+      await holder.startTransaction();
+      await holder.query(
+        `INSERT INTO "core"."avoraSalesDecision" ("id", "workspaceId", "opportunityId",
+           "idempotencyKey", "kind", "action", "reason", "policyVersion", "stateVersion",
+           "digest", "actor", "occurredAt", "expiresAt")
+         VALUES ($1, $2, $3, $4, 'scout_sms', 'SEND', 'eligible', 'v1', 1, $5,
+           'system:keycloak/sender', now(), now() + interval '2 minutes')`,
+        [randomUUID(), workspaceId, other.opportunityId, idempotencyKey, 'a'.repeat(64)],
+      );
+
+      const deciding = decide(key, { idempotencyKey });
+
+      await pause();
+
+      const claiming = states.claim(key, 'person-1');
+
+      await pause();
+      await holder.rollbackTransaction();
+      await holder.release();
+
+      const [decision, claim] = await Promise.all([deciding, claiming]);
+
+      expect(decision).toMatchObject({ action: 'SEND' });
+      expect(claim.messagesInFlight).toMatchObject([{ decisionId: decision.id }]);
+    }, 30_000);
+
     it('never leaves a message that neither of them knows of', async () => {
       const outcomes = new Set<string>();
 
       for (let round = 0; round < 40; round++) {
         const key = newKey();
+
+        // A new row would make them wait for each other by itself.
+        await states.record(key, [observed('record_intent', 'interested', '09:00')]);
+
         const [decision, claim] = await Promise.all([decide(key), states.claim(key, 'person-1')]);
 
         outcomes.add(decision.action);
@@ -401,44 +443,28 @@ describeWithDatabase('SalesStore on Postgres', () => {
       }
     }, 30_000);
 
-    it('counts a move whose lead was made again as one', async () => {
-      await define();
-
+    it('refuses to change a version, and uses a new one for those who come after', async () => {
+      const version = await define();
       const earlier = randomUUID();
-      const original = await assign(earlier);
+      const first = await assign(earlier);
+      const experiments = database.dataSource.getRepository(AvoraSalesExperimentEntity);
+      const where = { workspaceId, key: 'scout_question', version };
 
-      await define(true, '0.9');
-
-      const later = randomUUID();
-
-      expect(await assign(later, earlier)).toMatchObject({
-        arm: original?.arm,
-        variant: original?.variant,
-        probability: original?.probability,
-        experimentVersion: 1,
-        inheritedFromId: original?.id,
-      });
-      // And so on, always naming the first.
-      expect(await assign(randomUUID(), later)).toMatchObject({ inheritedFromId: original?.id });
-    });
-
-    it('draws once for two leads of one move that come at the same time', async () => {
-      await define();
-
-      for (let round = 0; round < 20; round++) {
-        const earlier = randomUUID();
-        const [first, second] = await Promise.all([
-          assign(earlier),
-          assign(randomUUID(), earlier),
-        ]);
-
-        expect(first?.inheritedFromId).toBeNull();
-        expect(second).toMatchObject({
-          arm: first?.arm,
-          variant: first?.variant,
-          inheritedFromId: first?.id,
-        });
+      for (const change of [
+        { controlProbability: '0.5' },
+        { variants: ['price'] },
+        { policyVersion: 'routing.v2' },
+      ]) {
+        await expect(experiments.update(where, change)).rejects.toThrow('define a new one');
       }
-    }, 30_000);
+
+      expect(await define(true, '0.5')).toBe(version + 1);
+      expect(await assign(earlier)).toEqual(first);
+      expect(await assign(randomUUID())).toMatchObject({
+        experimentVersion: version + 1,
+        probability: 0.5,
+      });
+      expect(await experiments.findOneBy(where)).toMatchObject({ controlProbability: '0.2000' });
+    });
   });
 });

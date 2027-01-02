@@ -134,7 +134,7 @@ describe('CommercialStateService', () => {
     const { service, store } = setUp({ opportunity: null });
 
     store.read.mockResolvedValue({
-      state: { version: '3', createdAt: new Date() },
+      state: { version: '3', createdAt: new Date(), contactRestrictions: [] },
       changes: [],
     });
     await expect(service.snapshotOfLead(TENANT, KEY)).resolves.toMatchObject({
