@@ -56,7 +56,7 @@ describe('decideDispatch', () => {
     });
   });
 
-  it.each([
+  it.each<[string, Partial<CommercialStateSnapshot>, string, string]>([
     ['the customer booked', { stage: 'CUSTOMER' }, 'CANCEL', 'booked'],
     ['the sale is lost', { stage: 'LOST' }, 'CANCEL', 'lost'],
     ['the record is in the trash', { deleted: true }, 'CANCEL', 'closed'],
@@ -72,7 +72,7 @@ describe('decideDispatch', () => {
     ['they declined', { resolution: 'declined' }, 'SUPPRESS', 'resolved'],
     ['they wait for us', { resolution: 'awaiting_us' }, 'SUPPRESS', 'resolved'],
     ['they are not interested', { intent: 'not_interested' }, 'SUPPRESS', 'resolved'],
-  ] as const)('does not send when %s', (_, state, action, reason) => {
+  ])('does not send when %s', (_, state, action, reason) => {
     expect(decide(state)).toMatchObject({ action, reason, templateVariant: null });
   });
 
