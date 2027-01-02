@@ -12,11 +12,13 @@ import {
   observed,
   TENANT,
 } from 'src/engine/avora/commercial-state/__tests__/commercial-state-fixtures-for-spec';
+import { AvoraErasedOpportunityEntity } from 'src/engine/avora/commercial-state/avora-erased-opportunity.entity';
 import { AvoraOpportunityCommercialChangeEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-change.entity';
 import { AvoraOpportunityCommercialStateEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-state.entity';
 import { type LiveFields } from 'src/engine/avora/commercial-state/commercial-state-snapshot.util';
 import {
   CommercialStateStore,
+  eraseWorkspace,
   type OpportunityKey,
 } from 'src/engine/avora/commercial-state/commercial-state.store';
 import { AvoraSalesAssignmentEntity } from 'src/engine/avora/sales-decisions/avora-sales-assignment.entity';
@@ -24,6 +26,7 @@ import { AvoraSalesDecisionOutcomeEntity } from 'src/engine/avora/sales-decision
 import { AvoraSalesDecisionEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision.entity';
 import { AvoraSalesExperimentEntity } from 'src/engine/avora/sales-decisions/avora-sales-experiment.entity';
 import { DISPATCH_POLICY_VERSION } from 'src/engine/avora/sales-decisions/dispatch-policy.util';
+import { type MessageKind } from 'src/engine/avora/sales-decisions/sales.types';
 import { type DecisionRequest } from 'src/engine/avora/sales-decisions/sales-request.util';
 import { SalesStore } from 'src/engine/avora/sales-decisions/sales.store';
 
@@ -66,28 +69,43 @@ describeWithDatabase('SalesStore on Postgres', () => {
   const decide = (key: OpportunityKey, overrides: Partial<DecisionRequest> = {}) =>
     store.decide(key, request(key, overrides), CONTEXT);
 
-  const define = async (isEnrolling = true, controlProbability = '0.2') => {
+  const define = async (
+    isEnrolling = true,
+    controlProbability = '0.2',
+    { key = 'scout_question', messageKind = 'scout_sms' }: { key?: string; messageKind?: MessageKind } = {},
+  ) => {
     const version = await store.defineExperiment({
       workspaceId,
-      key: 'scout_question',
-      messageKind: 'scout_sms',
+      key,
+      messageKind,
       controlProbability,
       variants: ['price', 'open_point'],
       policyVersion: 'routing.v1',
     });
 
     if (isEnrolling) {
-      await store.setEnrolling({ workspaceId, key: 'scout_question', version }, true);
+      await store.setEnrolling({ workspaceId, key, version }, true);
     }
 
     return version;
   };
-  const assign = (opportunityId: string) =>
-    store.assign(workspaceId, {
-      opportunityId,
-      experimentKey: 'scout_question',
-      occurredAt: new Date(),
-    });
+  const ask = (opportunityId: string, experimentKey = 'scout_question') =>
+    store.assign(workspaceId, { opportunityId, experimentKey, occurredAt: new Date() });
+  const assign = async (opportunityId: string, experimentKey?: string) => {
+    const assignment = await ask(opportunityId, experimentKey);
+
+    return typeof assignment === 'string' ? undefined : assignment;
+  };
+  // A sale of its own that the draw put in this group.
+  const inGroup = async (arm: 'control' | 'treatment', experimentKey?: string) => {
+    for (;;) {
+      const key = newKey();
+
+      if ((await assign(key.opportunityId, experimentKey))?.arm === arm) {
+        return key;
+      }
+    }
+  };
   const count = async (entity: typeof AvoraSalesAssignmentEntity | typeof AvoraSalesDecisionEntity) =>
     database.dataSource.getRepository(entity).countBy({ workspaceId });
 
@@ -123,6 +141,7 @@ describeWithDatabase('SalesStore on Postgres', () => {
   beforeAll(async () => {
     jest.useRealTimers();
     database = await createTestDatabase([
+      AvoraErasedOpportunityEntity,
       AvoraOpportunityCommercialChangeEntity,
       AvoraOpportunityCommercialStateEntity,
       AvoraSalesAssignmentEntity,
@@ -286,6 +305,48 @@ describeWithDatabase('SalesStore on Postgres', () => {
       ).toBe(true);
     }, 30_000);
 
+    it('approves for two minutes, and never beyond what the sender can use', async () => {
+      const before = Date.now();
+      const { expiresAt } = await decide(newKey());
+
+      expect(expiresAt.getTime()).toBeGreaterThanOrEqual(before + 2 * 60 * 1000);
+      expect(expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 2 * 60 * 1000);
+
+      const soon = new Date(Date.now() + 30 * 1000);
+
+      expect((await decide(newKey(), { expiresAt: soon })).expiresAt).toEqual(soon);
+    });
+
+    it('never treats the control group of one experiment in another', async () => {
+      const other = { key: 'scout_second' };
+
+      await define(true, '0.5');
+
+      const key = await inGroup('treatment');
+
+      await define(true, '0.5', other);
+
+      // Drawn for both, as when the two began to enrol in the other order.
+      while ((await assign(key.opportunityId, other.key))?.arm !== 'control') {
+        const next = await inGroup('treatment');
+
+        key.opportunityId = next.opportunityId;
+      }
+
+      await expect(decide(key, { kind: 'scout_sms' })).rejects.toMatchObject({
+        message: 'not_in_treatment',
+      });
+
+      // Over: nothing is compared with that group any more.
+      await store.setEnrolling({ workspaceId, key: other.key, version: 1 }, false);
+      await database.dataSource.query(
+        `UPDATE "core"."avoraSalesAssignment" SET "assignedAt" = now()
+         WHERE "opportunityId" = $1 AND "arm" = 'treatment'`,
+        [key.opportunityId],
+      );
+      await expect(decide(key, { kind: 'scout_sms' })).resolves.toMatchObject({ action: 'SEND' });
+    }, 30_000);
+
     it('takes a key for one question only', async () => {
       const key = newKey();
       const { idempotencyKey } = await decide(key);
@@ -344,6 +405,56 @@ describeWithDatabase('SalesStore on Postgres', () => {
     }, 30_000);
   });
 
+  it('goes with its workspace, experiments included, and with no other', async () => {
+    const other = { workspaceId: randomUUID(), opportunityId: randomUUID() };
+    const experiments = database.dataSource.getRepository(AvoraSalesExperimentEntity);
+    const erased = workspaceId;
+
+    await define(true, '0.5');
+    await inGroup('treatment');
+    workspaceId = other.workspaceId;
+    await define(true, '0.5');
+    await decide(other);
+
+    await eraseWorkspace(database.dataSource, erased);
+    expect(await experiments.countBy({ workspaceId: erased })).toBe(0);
+    expect(await experiments.countBy({ workspaceId })).toBe(1);
+    expect(await count(AvoraSalesDecisionEntity)).toBe(1);
+  }, 30_000);
+
+  it('finds what is old or was erased once, and no more', async () => {
+    const [old, fresh, back] = [newKey(), newKey(), newKey()];
+    const overdue = (after = '00000000-0000-0000-0000-000000000000', limit = 10) =>
+      states.findOverdue(workspaceId, {
+        createdBefore: new Date(Date.now() - 60 * 60 * 1000),
+        after,
+        limit,
+      });
+
+    await states.erase(back);
+    expect(await states.isErased(back)).toBe(true);
+    expect(await states.isErased(old)).toBe(false);
+
+    for (const key of [old, fresh, back]) {
+      await states.record(key, [
+        observed('record_intent', 'interested', '09:00', { idempotencyKey: randomUUID() }),
+      ]);
+    }
+
+    await database.dataSource.query(
+      `UPDATE "core"."avoraOpportunityCommercialState"
+       SET "createdAt" = now() - interval '2 hours' WHERE "opportunityId" = $1`,
+      [old.opportunityId],
+    );
+
+    const expected = [old.opportunityId, back.opportunityId].sort();
+
+    expect(await overdue()).toEqual(expected);
+    expect(await overdue(undefined, 1)).toEqual([expected[0]]);
+    expect(await overdue(expected[0])).toEqual([expected[1]]);
+    expect(await states.workspaceIds()).toContain(workspaceId);
+  });
+
   describe('recordOutcome', () => {
     const outcome = (status: 'sent' | 'not_sent' | 'unknown') => ({
       status,
@@ -391,9 +502,9 @@ describeWithDatabase('SalesStore on Postgres', () => {
     it('writes nothing while nobody is enrolled', async () => {
       const { opportunityId } = newKey();
 
-      expect(await assign(opportunityId)).toBeUndefined();
+      expect(await ask(opportunityId)).toBe('not_enrolling');
       await define(false);
-      expect(await assign(opportunityId)).toBeUndefined();
+      expect(await ask(opportunityId)).toBe('not_enrolling');
       expect(await count(AvoraSalesAssignmentEntity)).toBe(0);
       expect((await states.read({ workspaceId, opportunityId })).state).toBeNull();
     });
@@ -428,6 +539,43 @@ describeWithDatabase('SalesStore on Postgres', () => {
       await store.setEnrolling({ workspaceId, key: 'scout_question', version: version + 1 }, false);
       expect(await assign(key.opportunityId)).toEqual(first);
       expect(await assign(randomUUID())).toBeUndefined();
+    });
+
+    it('makes none for the control group of another experiment on that kind', async () => {
+      await define(true, '0.5');
+      await define(true, '0.5', { key: 'scout_second' });
+      await define(true, '0.5', { key: 'email', messageKind: 'lead_followup_email' });
+
+      const { opportunityId } = await inGroup('control');
+
+      expect(await ask(opportunityId, 'scout_second')).toBe('control_elsewhere');
+      expect(await assign(opportunityId, 'email')).toBeDefined();
+      await store.setEnrolling({ workspaceId, key: 'scout_question', version: 1 }, false);
+      expect(await assign(opportunityId, 'scout_second')).toBeDefined();
+    }, 30_000);
+
+    it('makes none once a message of that kind may have gone', async () => {
+      await define(true, '0.5', { key: 'email', messageKind: 'lead_followup_email' });
+
+      const key = newKey();
+      const { id } = await decide(key);
+
+      expect(await ask(key.opportunityId, 'email')).toBe('already_contacted');
+      await store.recordOutcome(workspaceId, id, {
+        status: 'not_sent',
+        messageRef: null,
+        occurredAt: new Date(),
+      });
+      await define(true, '0.5');
+      expect(await assign(key.opportunityId)).toBeDefined();
+      expect(await assign(key.opportunityId, 'email')).toBeDefined();
+    });
+
+    it('keeps an experiment about one kind of message', async () => {
+      await define();
+      await expect(
+        define(true, '0.5', { messageKind: 'lead_followup_email' }),
+      ).rejects.toThrow('one kind of message');
     });
 
     it('stores the share of treatment for a control unit too', async () => {

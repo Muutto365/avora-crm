@@ -8,6 +8,10 @@ import {
 } from 'src/engine/avora/commercial-state/commercial-state.service';
 import { type CommercialStateSettings } from 'src/engine/avora/commercial-state/commercial-state.settings';
 import { type CommercialStateStore } from 'src/engine/avora/commercial-state/commercial-state.store';
+import {
+  type ORMWorkspaceContext,
+  withWorkspaceContext,
+} from 'src/engine/twenty-orm/storage/orm-workspace-context.storage';
 import { type WorkspaceOrmManager } from 'src/engine/twenty-orm/workspace-orm.manager';
 import { OpportunityWorkspaceEntity } from 'src/modules/opportunity/standard-objects/opportunity.workspace-entity';
 
@@ -41,6 +45,7 @@ const setUp = ({
     record: jest.fn().mockResolvedValue([{ id: 'change-1', status: 'recorded' }]),
     claim: jest.fn().mockResolvedValue({ isHeldByCaller: true }),
     erase: jest.fn().mockResolvedValue(undefined),
+    isErased: jest.fn().mockResolvedValue(false),
   };
   const ormManager = {
     executeInWorkspaceContext: (work: () => unknown) => work(),
@@ -109,6 +114,43 @@ describe('CommercialStateService', () => {
     );
     expect(trashed.store.claim).not.toHaveBeenCalled();
     await expect(trashed.service.record(KEY, [])).resolves.toBeDefined();
+  });
+
+  it('takes for a partner’s only what was stored as one', async () => {
+    const isPartner = async (opportunity: Record<string, unknown>) =>
+      (await setUp({ opportunity }).service.snapshot(TENANT, KEY)).partner_request;
+
+    expect(await isPartner({ ...OPPORTUNITY, partnerRequest: true })).toBe(true);
+    expect(await isPartner({ ...OPPORTUNITY, partnerRequest: false })).toBe(false);
+    expect(await isPartner({ ...OPPORTUNITY, companyId: 'company-1', pointOfContactId: null })).toBe(
+      false,
+    );
+  });
+
+  it('starts no erased sale over, unless its record was made anew', async () => {
+    const gone = setUp({ opportunity: null });
+    const write = jest.fn().mockResolvedValue('written');
+
+    gone.store.isErased.mockResolvedValue(true);
+    await expect(gone.service.writeToLead(KEY, write)).rejects.toBeInstanceOf(
+      OpportunityNotFoundError,
+    );
+    expect(write).not.toHaveBeenCalled();
+
+    const anew = setUp();
+
+    anew.store.isErased.mockResolvedValue(true);
+    await expect(anew.service.writeToLead(KEY, write)).resolves.toBe('written');
+  });
+
+  it('leaves nothing of a lead erased while it was being written to', async () => {
+    const { service, store } = setUp({ opportunity: null });
+
+    store.isErased.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await expect(service.writeToLead(KEY, jest.fn())).rejects.toBeInstanceOf(
+      OpportunityNotFoundError,
+    );
+    expect(store.erase).toHaveBeenCalledWith(KEY);
   });
 
   it('leaves nothing behind when the opportunity is erased during a write', async () => {
@@ -183,6 +225,53 @@ describe('CommercialStateService', () => {
     await expect(
       setUp({ opportunity: null }).service.recordReopened(TENANT, KEY, REOPENED),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('opportunityPermissions', () => {
+  type ObjectPermissions = { canReadObjectRecords: boolean; canUpdateObjectRecords: boolean };
+
+  const everything = { canReadObjectRecords: true, canUpdateObjectRecords: true };
+  const readOnly = { canReadObjectRecords: true, canUpdateObjectRecords: false };
+  const nothing = { canReadObjectRecords: false, canUpdateObjectRecords: false };
+
+  const permissionsOf = async (
+    userWorkspaceId: string,
+    byObjectId: Record<string, ObjectPermissions>,
+  ) =>
+    withWorkspaceContext(
+      {
+        objectIdByNameSingular: { opportunity: 'object-1', person: 'object-2' },
+        permissionsPerRoleId: { 'role-1': byObjectId, 'role-2': { 'object-1': everything } },
+        userWorkspaceRoleMap: { 'user-1': 'role-1' },
+      } as unknown as ORMWorkspaceContext,
+      () => setUp().service.opportunityPermissions('workspace-a', userWorkspaceId),
+    );
+
+  it.each<[string, ObjectPermissions, ObjectPermissions, [boolean, boolean, boolean]]>([
+    ['all of it', everything, everything, [true, true, true]],
+    ['only to read', readOnly, readOnly, [true, false, true]],
+    ['nothing of people', everything, nothing, [true, true, false]],
+    ['nothing of opportunities', nothing, everything, [false, false, true]],
+    [
+      'to update what they cannot read',
+      { canReadObjectRecords: false, canUpdateObjectRecords: true },
+      nothing,
+      [false, false, false],
+    ],
+  ])('lets a role do %s', async (_, opportunity, contact, expected) => {
+    const [canRead, canUpdate, canReadPeople] = expected;
+
+    await expect(
+      permissionsOf('user-1', { 'object-1': opportunity, 'object-2': contact }),
+    ).resolves.toEqual({ canRead, canUpdate, canReadPeople });
+  });
+
+  it('lets nobody without a role do anything, nor a role without permissions', async () => {
+    const none = { canRead: false, canUpdate: false, canReadPeople: false };
+
+    await expect(permissionsOf('user-2', { 'object-1': everything })).resolves.toEqual(none);
+    await expect(permissionsOf('user-1', {})).resolves.toEqual(none);
   });
 });
 

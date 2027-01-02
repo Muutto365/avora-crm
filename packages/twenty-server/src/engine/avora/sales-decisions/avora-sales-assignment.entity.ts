@@ -3,8 +3,7 @@ import { Column, Entity, PrimaryColumn } from 'typeorm';
 import { type Arm } from 'src/engine/avora/sales-decisions/sales.types';
 
 // Written once per sale and experiment, and never changed.
-// The table and its checks are created by the 2.37 instance command
-// add-avora-sales-experiments-and-decisions.
+// The table and its checks are made in engine/avora/schema.
 @Entity({ name: 'avoraSalesAssignment', schema: 'core' })
 export class AvoraSalesAssignmentEntity {
   @PrimaryColumn({ type: 'uuid' })

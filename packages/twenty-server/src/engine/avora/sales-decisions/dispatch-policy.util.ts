@@ -34,7 +34,6 @@ export const decideDispatch = ({
   now,
   expiresAt,
   isSendingEnabled,
-  isPartnerRequest,
   state,
   earlier,
   assignment,
@@ -45,7 +44,7 @@ export const decideDispatch = ({
     return suppress('kill_switch');
   }
 
-  if (isPartnerRequest) {
+  if (state.partner_request) {
     return suppress('partner');
   }
 
@@ -75,6 +74,10 @@ export const decideDispatch = ({
     return suppress('opted_out');
   }
 
+  if (state.needs_person) {
+    return suppress('contact_restricted');
+  }
+
   if (restrictions.has('sms_only') && kind !== 'scout_sms') {
     return suppress('contact_restricted');
   }
@@ -85,6 +88,10 @@ export const decideDispatch = ({
 
   if (state.promise_ref !== null) {
     return suppress('promised_callback');
+  }
+
+  if (state.reply_unsettled) {
+    return suppress('awaiting_us');
   }
 
   // Somebody is talking with them already: whoever owes the next word, it is

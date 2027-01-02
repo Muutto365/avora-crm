@@ -32,6 +32,11 @@ export type CommercialProjection = {
   resolutionUntil: string | null;
   resolutionUntilReason: UntilReason | null;
   contactRestrictions: ContactRestriction[];
+  // Somebody has to read an answer before anything is automated again.
+  needsPerson: boolean;
+  // The customer answered, and no person has settled it since. Apart from the
+  // resolution: nothing that is observed or happens lifts it.
+  replyUnsettled: boolean;
   promiseTaskRef: string | null;
 };
 
@@ -51,13 +56,22 @@ const byTimeThenAuthority = (left: ProjectableChange, right: ProjectableChange):
   authority(left) - authority(right) ||
   Number(left.resultingVersion) - Number(right.resultingVersion);
 
-// What was superseded no longer counts, whatever became of its successor.
+const isRestriction = ({ code }: ProjectableChange): boolean =>
+  CONTACT_RESTRICTIONS.some((restriction) => restriction === code);
+
+// What was superseded no longer counts, whatever became of its successor. But a
+// service that reads a message again never lifts a restriction that way.
 export const activeChanges = <TChange extends ProjectableChange>(
   changes: readonly TChange[],
 ): TChange[] => {
-  const superseded = new Set(changes.map(({ supersedesId }) => supersedesId).filter(isDefined));
+  const supersededBy = (actors: readonly TChange[]): Set<string> =>
+    new Set(actors.map(({ supersedesId }) => supersedesId).filter(isDefined));
+  const superseded = supersededBy(changes);
+  const takenBackByPerson = supersededBy(changes.filter(isByPerson));
 
-  return changes.filter(({ id }) => !superseded.has(id)).sort(byTimeThenAuthority);
+  return changes
+    .filter((change) => !(isRestriction(change) ? takenBackByPerson : superseded).has(change.id))
+    .sort(byTimeThenAuthority);
 };
 
 // The newest change of these kinds, and the observations of the same moment
@@ -133,15 +147,25 @@ const RESTRICTION_KINDS: readonly ChangeKind[] = [
   'remove_contact_restriction',
 ];
 
+// Nobody can have meant what was recorded after they decided, whenever it
+// happened.
+const isKnownTo = (change: ProjectableChange, decision: ProjectableChange): boolean =>
+  Number(change.resultingVersion) < Number(decision.resultingVersion);
+
 // Each one asked for adds to those that hold, in the order of their list. Only
 // a person lifts one: by removing it, or by taking back the change that set it.
 const projectRestrictions = (changes: readonly ProjectableChange[]): ContactRestriction[] =>
   CONTACT_RESTRICTIONS.filter((restriction) => {
-    const newest = changes
-      .filter(({ kind, code }) => RESTRICTION_KINDS.includes(kind) && code === restriction)
-      .pop();
+    const ofIt = changes.filter(
+      ({ kind, code }) => RESTRICTION_KINDS.includes(kind) && code === restriction,
+    );
+    const removals = ofIt.filter(({ kind }) => kind === 'remove_contact_restriction');
 
-    return isDefined(newest) && newest.kind !== 'remove_contact_restriction';
+    return ofIt.some(
+      (change) =>
+        change.kind !== 'remove_contact_restriction' &&
+        !removals.some((removal) => isKnownTo(change, removal)),
+    );
   });
 
 // The state is derived from the whole history, never stepped from the last
@@ -156,6 +180,9 @@ export const projectCommercialState = (
     intent: projectIntent(active),
     ...projectResolution(active),
     contactRestrictions: projectRestrictions(active),
+    // No change recorded so far is an answer.
+    needsPerson: false,
+    replyUnsettled: false,
     promiseTaskRef: newestOf(active, ['set_promise']).newest?.taskRef ?? null,
   };
 };

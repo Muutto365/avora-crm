@@ -7,8 +7,7 @@ import {
   type UntilReason,
 } from 'src/engine/avora/commercial-state/commercial-state.types';
 
-// The table and its checks are created by the 2.37 instance command
-// add-avora-opportunity-commercial-state.
+// The table and its checks are created in engine/avora/schema.
 @Entity({ name: 'avoraOpportunityCommercialState', schema: 'core' })
 export class AvoraOpportunityCommercialStateEntity {
   @PrimaryColumn({ type: 'uuid' })
@@ -35,6 +34,12 @@ export class AvoraOpportunityCommercialStateEntity {
 
   @Column({ type: 'text', array: true, default: '{}' })
   contactRestrictions: ContactRestriction[];
+
+  @Column({ type: 'boolean', default: false })
+  needsPerson: boolean;
+
+  @Column({ type: 'boolean', default: false })
+  replyUnsettled: boolean;
 
   @Column({ type: 'text', nullable: true })
   promiseTaskRef: string | null;

@@ -118,6 +118,10 @@ export type DecisionInputs = {
   ownership: Ownership;
   // Every one that holds, or "none" alone: never empty.
   contact_restriction: ContactRestriction[] | ['none'];
+  needs_person: boolean;
+  reply_unsettled: boolean;
+  // As the booking service said; a sale it has not told of is none.
+  partner_request: boolean;
   // null: there is no contact record to ask, or it has no such field.
   do_not_contact: boolean | null;
   promise_ref: string | null;

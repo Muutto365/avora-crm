@@ -3,6 +3,7 @@ import { isDefined } from 'twenty-shared/utils';
 
 import { CommandShutdownService } from 'src/database/commands/command-runners/command-shutdown.service';
 import { CommandLogger } from 'src/database/commands/logger';
+import { AvoraSchemaService } from 'src/engine/avora/schema/avora-schema.service';
 import { UpgradeSequenceReaderService } from 'src/engine/core-modules/upgrade/services/upgrade-sequence-reader.service';
 import { UpgradeSequenceRunnerService } from 'src/engine/core-modules/upgrade/services/upgrade-sequence-runner.service';
 import { UpgradeStatusService } from 'src/engine/core-modules/upgrade/services/upgrade-status.service';
@@ -36,6 +37,7 @@ export class UpgradeCommand extends CommandRunner {
     protected readonly upgradeSequenceRunnerService: UpgradeSequenceRunnerService,
     protected readonly upgradeStatusService: UpgradeStatusService,
     protected readonly commandShutdownService: CommandShutdownService,
+    private readonly avoraSchemaService: AvoraSchemaService,
   ) {
     super();
     this.logger = new CommandLogger({
@@ -155,6 +157,10 @@ export class UpgradeCommand extends CommandRunner {
             },
           }),
         );
+      }
+
+      if (options.dryRun !== true) {
+        await this.avoraSchemaService.apply();
       }
 
       const { totalSuccesses, totalFailures } =
