@@ -552,6 +552,62 @@ describeWithDatabase('SalesStore on Postgres', () => {
       });
     });
 
+    it('pause every sale one may be of, and change nothing else of them', async () => {
+      const OTHER = LEAD.replace('5e0d2c1b', '6f1e3d2c');
+      const other = { workspaceId, opportunityId: opportunityIdForLead(OTHER) };
+      const messageId = randomUUID();
+      const ambiguous = (): MessageEvent => ({
+        id: randomUUID(),
+        tenantId: TENANT,
+        messageId,
+        messageRef: `messages:${TENANT}:message/${messageId}`,
+        occurredAt: new Date(),
+        name: 'ambiguous',
+        candidates: [parseLeadReference(LEAD)!, parseLeadReference(OTHER)!],
+      });
+      const stateOf = async (candidate: OpportunityKey) => (await states.read(candidate)).state;
+
+      // The CRM knows the first of them, and has nothing yet of the other.
+      await states.record(key, [observed('record_outcome', 'awaiting_customer', '00:01')]);
+      expect(await stateOf(other)).toBeNull();
+
+      await Promise.all(
+        Array.from({ length: CALLS }, () => messages.receive(workspaceId, ambiguous())),
+      );
+
+      expect(await stateOf(key)).toMatchObject({
+        version: '2',
+        needsPerson: true,
+        resolution: 'awaiting_customer',
+        contactRestrictions: [],
+      });
+      expect(await stateOf(other)).toMatchObject({
+        version: '1',
+        needsPerson: true,
+        resolution: 'unanswered',
+        contactRestrictions: [],
+      });
+
+      for (const candidate of [key, other]) {
+        expect(await decide(candidate)).toMatchObject({
+          action: 'SUPPRESS',
+          reason: 'contact_restricted',
+        });
+      }
+
+      await states.record(other, [
+        {
+          ...observed('record_intent', 'interested', '23:30'),
+          idempotencyKey: 'correction:1',
+          kind: 'remove_contact_restriction',
+          code: 'no_automated',
+          actor: 'human:person-1',
+        },
+      ]);
+      expect(await decide(other)).toMatchObject({ action: 'SEND' });
+      expect(await stateOf(key)).toMatchObject({ needsPerson: true });
+    });
+
     it('show when a message we sent arrived', async () => {
       const decision = await decide(key);
 

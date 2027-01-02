@@ -54,15 +54,36 @@ describe('parseMessageEvent', () => {
   });
 
   it.each([
-    ['ambiguous', { correlation: 'ambiguous', caller_ref: null, candidates: [LEAD, LEAD] }],
     ['unmatched', { correlation: 'none', caller_ref: null }],
-    ['ambiguous, whatever else it names', { correlation: 'ambiguous' }],
+    ['ambiguous between none of ours', { correlation: 'ambiguous', candidates: ['kajo:task/1'] }],
+    ['unmatched, whatever else it names', { correlation: 'none', candidates: [LEAD] }],
     ['of something that is no lead', { caller_ref: 'kajo:task/1' }],
     ['of another channel', { channel: 'email' }],
     ['of no channel', { channel: undefined }],
   ])('leaves alone a message that is %s', (_, data) => {
     expect(parseMessageEvent(event('received', data), PREFIX)).toMatchObject({ kind: 'ignored' });
     expect(parseMessageEvent(event('opted_out', data), PREFIX)).toMatchObject({ kind: 'ignored' });
+  });
+
+  it('reads every candidate of an ambiguous one, and takes none of them for the sender', () => {
+    const other = LEAD.replace('5e0d2c1b', '6f1e3d2c');
+    const ambiguous = {
+      correlation: 'ambiguous',
+      candidates: [LEAD, other, LEAD.replace(TENANT, OTHER_TENANT), 7],
+    };
+
+    for (const name of ['received', 'opted_out']) {
+      const parsed = parseMessageEvent(event(name, ambiguous), PREFIX);
+
+      expect(parsed).toMatchObject({
+        event: { name: 'ambiguous', candidates: [{ reference: LEAD }, { reference: other }] },
+      });
+      expect(parsed).not.toHaveProperty('event.lead');
+    }
+
+    expect(
+      parseMessageEvent(event('received', { ...ambiguous, candidates: [LEAD] }), PREFIX),
+    ).toMatchObject({ event: { name: 'ambiguous' } });
   });
 
   it('leaves alone what it does not act on', () => {

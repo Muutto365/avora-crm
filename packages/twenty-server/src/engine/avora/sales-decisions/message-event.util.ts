@@ -41,6 +41,8 @@ export type MessageEvent = {
 } & (
   | { name: 'received'; lead: LeadReference; isPossibleOptOut: boolean }
   | { name: 'opted_out'; lead: LeadReference }
+  // An answer or an opt-out of one of these, and nobody can tell which.
+  | { name: 'ambiguous'; candidates: LeadReference[] }
   | { name: 'delivered' }
 );
 
@@ -120,8 +122,17 @@ export const parseMessageEvent = (
     return { kind: 'message', event: { ...message, name } };
   }
 
-  // Two sales can share one telephone: an answer that could belong to either
-  // changes neither, and is for a person to place.
+  if (data.correlation === 'ambiguous') {
+    const candidates = (Array.isArray(data.candidates) ? data.candidates : [])
+      .map(parseLeadReference)
+      .filter(isDefined)
+      .filter((candidate) => candidate.tenantId === tenantId);
+
+    return candidates.length > 0
+      ? { kind: 'message', event: { ...message, name: 'ambiguous', candidates } }
+      : { kind: 'ignored', reason: 'message of no lead here', type };
+  }
+
   const lead = data.correlation === 'matched' ? parseLeadReference(data.caller_ref) : undefined;
 
   if (!isDefined(lead)) {

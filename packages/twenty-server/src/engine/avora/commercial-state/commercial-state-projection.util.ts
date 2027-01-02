@@ -106,7 +106,11 @@ const projectIntent = (changes: readonly ProjectableChange[]): CommercialIntent 
 const projectResolution = (
   changes: readonly ProjectableChange[],
 ): Pick<CommercialProjection, 'resolution' | 'resolutionUntil' | 'resolutionUntilReason'> => {
-  const { newest, isContradicted, sameMoment } = newestOf(changes, [
+  // An answer that may be another sale's says nothing of this one.
+  const ofThisSale = changes.filter(
+    ({ kind, code }) => kind !== 'reply_received' || code !== 'ambiguous',
+  );
+  const { newest, isContradicted, sameMoment } = newestOf(ofThisSale, [
     'record_outcome',
     'set_resolution',
     'reopen',
@@ -182,7 +186,7 @@ const projectNeedsPerson = (changes: readonly ProjectableChange[]): boolean => {
   return changes.some(
     (change) =>
       change.kind === 'reply_received' &&
-      change.code === 'possible_opt_out' &&
+      (change.code === 'possible_opt_out' || change.code === 'ambiguous') &&
       !decisions.some((decision) => isKnownTo(change, decision)),
   );
 };
