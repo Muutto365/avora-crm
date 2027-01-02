@@ -53,6 +53,7 @@ import {
   readMessageEventTypePrefix,
 } from 'src/engine/avora/sales-decisions/message-event.util';
 import { SalesMessagesService } from 'src/engine/avora/sales-decisions/sales-messages.service';
+import { parseTenantList } from 'src/engine/avora/identity/tenant-list.util';
 import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
 import { PublicEndpointGuard } from 'src/engine/guards/public-endpoint.guard';
 
@@ -76,6 +77,14 @@ export class BookingEventsSettings {
     readBookingLeadEventTypePrefix(process.env);
   // Optional: without it, events about messages are acknowledged and dropped.
   readonly messageTypePrefix: string | undefined = readMessageEventTypePrefix(process.env);
+  private readonly partnerRequestTenants = parseTenantList(
+    process.env,
+    'AVORA_PARTNER_REQUEST_TENANTS',
+  );
+
+  takesPartnerRequestsOf(tenantId: string): boolean {
+    return this.partnerRequestTenants.has(tenantId);
+  }
 
   constructor() {
     if (isDefined(this.typePrefix)) {
@@ -223,7 +232,13 @@ export class BookingEventsController {
       // The type is the producer's text: logged bounded and inert.
       const type = (parsed.type ?? 'unknown').replace(/[^A-Za-z0-9._-]/g, '?').slice(0, 200);
 
-      this.logger.log(`Event ignored (${parsed.reason}): type ${type}`);
+      // Sending it again would not help, but somebody has to hear of it.
+      if ('isFault' in parsed) {
+        this.logger.error(`Event lost (${parsed.reason}): type ${type}`);
+      } else {
+        this.logger.log(`Event ignored (${parsed.reason}): type ${type}`);
+      }
+
       response.status(202);
 
       return { status: 'ignored' };
@@ -281,7 +296,10 @@ export class BookingEventsController {
     let result: BookingWriteResult;
 
     try {
-      result = await this.writer.write(workspaceId, event, view.view);
+      result = await this.writer.write(workspaceId, event, {
+        ...view.view,
+        customer: this.settings.takesPartnerRequestsOf(tenantId) ? view.view.customer : null,
+      });
     } catch (error) {
       this.logger.error(
         `Booking event ${event.id} not written: ${error instanceof Error ? error.name : 'error'}`,
@@ -373,12 +391,27 @@ export class BookingEventsController {
     return { status: 'written' };
   }
 
+  private ignorePartnerRequest(event: LeadEvent, response: Response) {
+    this.logger.log(
+      `Lead event ${event.id} (${event.name}) ignored: this tenant's partner requests are not taken`,
+    );
+    response.status(202);
+
+    return { status: 'ignored' };
+  }
+
   private async receiveLead(
     event: LeadEvent,
     viewClient: BookingViewClient,
     workspaceId: string,
     response: Response,
   ) {
+    const takesPartnerRequests = this.settings.takesPartnerRequestsOf(event.lead.tenantId);
+
+    if (event.isPartnerRequest && !takesPartnerRequests) {
+      return this.ignorePartnerRequest(event, response);
+    }
+
     const view = await viewClient.readLead(event.lead.module, event.lead.leadId);
 
     // Not every kind of lead has a view: closing one that has none is nothing
@@ -406,7 +439,9 @@ export class BookingEventsController {
     if (!view.ok) {
       this.logger.warn(`Lead view not read for event ${event.id}: ${view.reason}`);
 
-      if (view.retryable) {
+      // The booking service stored the request with its event, so one it does
+      // not find is one it cannot show yet.
+      if (view.retryable || (event.isPartnerRequest && view.code === 'lead_not_found')) {
         throw new ServiceUnavailableException();
       }
 
@@ -415,6 +450,18 @@ export class BookingEventsController {
 
     if (view.view.lead !== event.lead.reference) {
       throw new UnprocessableEntityException('lead_mismatch');
+    }
+
+    if (view.view.kind === 'partner_request' && !takesPartnerRequests) {
+      return this.ignorePartnerRequest(event, response);
+    }
+
+    if (
+      isDefined(event.customer) &&
+      isDefined(view.view.customer) &&
+      event.customer.reference !== view.view.customer
+    ) {
+      throw new UnprocessableEntityException('customer_mismatch');
     }
 
     // The booking service may let go of a closing once its event has

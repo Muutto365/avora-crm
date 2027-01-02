@@ -19,8 +19,6 @@ export type LiveFields = {
   ownerId: string | null;
   isDeleted: boolean;
   doNotContact: boolean | null;
-  // A company's request with nobody at it to contact: the company orders moves
-  // for its own customers, whose sale this is not.
   isPartnerRequest: boolean;
 };
 
@@ -65,9 +63,23 @@ export const buildSnapshot = (
     contact_restriction:
       known.contactRestrictions.length > 0 ? known.contactRestrictions : ['none'],
     needs_person: known.needsPerson,
+    reply_unsettled: known.replyUnsettled,
+    partner_request: live.isPartnerRequest,
     do_not_contact: live.doNotContact,
     promise_ref: known.promiseTaskRef,
   };
 
   return { ...inputs, digest: decisionDigest(inputs), evidence_refs: evidenceRefs(changes) };
+};
+
+// For somebody who may not read people. The digest is made anew: it covers the
+// mark, which could be guessed from it.
+export const withoutContact = ({
+  digest: _digest,
+  evidence_refs,
+  ...inputs
+}: CommercialStateSnapshot): CommercialStateSnapshot => {
+  const visible: DecisionInputs = { ...inputs, do_not_contact: null };
+
+  return { ...visible, digest: decisionDigest(visible), evidence_refs };
 };

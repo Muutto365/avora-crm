@@ -126,6 +126,10 @@ export type DecisionInputs = {
   // An answer that may be an opt-out, or may be another sale's, which a person
   // has not settled yet.
   needs_person: boolean;
+  // An answer no person has settled yet, whatever has been read from it.
+  reply_unsettled: boolean;
+  // As the booking service said; a sale it has not told of is none.
+  partner_request: boolean;
   // null: there is no contact record to ask, or it has no such field.
   do_not_contact: boolean | null;
   promise_ref: string | null;

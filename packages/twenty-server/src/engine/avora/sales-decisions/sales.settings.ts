@@ -1,11 +1,9 @@
 import { Injectable } from '@nestjs/common';
 
 import { ServiceTokenVerifier } from 'src/engine/avora/booking-events/service-token.verifier';
-import {
-  CommercialStateConfigError,
-  parseList,
-} from 'src/engine/avora/commercial-state/commercial-state.settings';
+import { parseList } from 'src/engine/avora/commercial-state/commercial-state.settings';
 import { isUuid, parseOidcBearerConfig } from 'src/engine/avora/identity/oidc-bearer.config';
+import { TenantListError } from 'src/engine/avora/identity/tenant-list.util';
 import { MESSAGE_KINDS, type MessageKind } from 'src/engine/avora/sales-decisions/sales.types';
 
 // Entries of the form `<tenant>/<kind>`: sending is turned on per tenant and
@@ -23,7 +21,7 @@ export const parseSendingKinds = (
   };
 
   if (!entries.every(isEntry)) {
-    throw new CommercialStateConfigError(
+    throw new TenantListError(
       'AVORA_SALES_SENDING must be a comma-separated list of <tenant uuid>/<scout_sms|lead_followup_email>',
     );
   }

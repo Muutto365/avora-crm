@@ -20,10 +20,19 @@ export type DecisionReason =
   | 'contact_restricted'
   | 'human_claimed'
   | 'promised_callback'
+  | 'awaiting_us'
   | 'resolved'
   | 'wait_until'
   | 'expired'
-  | 'state_unavailable';
+  | 'state_unavailable'
+  | 'erased';
+
+// Why a sale is in no group.
+export type AssignmentRefusal =
+  | 'not_enrolling'
+  | 'already_contacted'
+  | 'control_elsewhere'
+  | 'erased';
 
 export const OUTCOME_STATUSES = ['sent', 'not_sent', 'unknown'] as const;
 
@@ -53,7 +62,6 @@ export type DispatchInputs = {
   // When the message stops being worth sending.
   expiresAt: Date;
   isSendingEnabled: boolean;
-  isPartnerRequest: boolean;
   state: CommercialStateSnapshot;
   earlier: EarlierMessage;
   // The group of the experiment on this kind of message, if the sale is in one.

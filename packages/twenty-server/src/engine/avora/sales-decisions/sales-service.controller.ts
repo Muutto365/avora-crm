@@ -46,7 +46,7 @@ import {
   decisionResponse,
 } from 'src/engine/avora/sales-decisions/sales-response.util';
 import { SalesSettings } from 'src/engine/avora/sales-decisions/sales.settings';
-import { SalesStore } from 'src/engine/avora/sales-decisions/sales.store';
+import { erasedDecision, SalesStore } from 'src/engine/avora/sales-decisions/sales.store';
 import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
 import { PublicEndpointGuard } from 'src/engine/guards/public-endpoint.guard';
 
@@ -150,12 +150,14 @@ export class SalesServiceController {
       const caller = await this.caller(this.settings.assignmentClients, authorization);
       const request = parseAssignmentRequest(body, caller);
       const { workspaceId } = caller;
-      const assignment = await this.commercialState.writeToLead(
-        { workspaceId, opportunityId: request.opportunityId },
-        () => this.store.assign(workspaceId, request),
-      );
+      const key = { workspaceId, opportunityId: request.opportunityId };
+      const assignment = (await this.commercialState.isErased(key))
+        ? 'erased'
+        : await this.commercialState.writeToLead(key, () =>
+            this.store.assign(workspaceId, request),
+          );
 
-      return isDefined(assignment)
+      return typeof assignment !== 'string'
         ? assignmentResponse(assignment)
         : {
             assignment_id: null,
@@ -165,7 +167,7 @@ export class SalesServiceController {
             variant: null,
             probability: null,
             assigned_at: null,
-            reason: 'not_enrolling',
+            reason: assignment,
           };
     });
   }
@@ -186,6 +188,11 @@ export class SalesServiceController {
 
       const { tenantId, workspaceId, client } = caller;
       const key = { workspaceId, opportunityId: request.opportunityId };
+
+      if (await this.commercialState.isErased(key)) {
+        return decisionResponse(erasedDecision(tenantId, key, request));
+      }
+
       const decision = await this.commercialState.writeToLead(key, (live) =>
         this.store.decide(key, request, {
           tenantId,

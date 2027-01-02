@@ -2,12 +2,13 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { InjectDataSource } from '@nestjs/typeorm';
 
 import { isDefined } from 'twenty-shared/utils';
-import { DataSource, type EntityManager, In, IsNull } from 'typeorm';
+import { DataSource, type EntityManager, In, IsNull, MoreThan } from 'typeorm';
 import { v5 } from 'uuid';
 
 import {
   buildSnapshot,
   type LiveFields,
+  NO_RECORD,
 } from 'src/engine/avora/commercial-state/commercial-state-snapshot.util';
 import {
   lockState,
@@ -24,14 +25,42 @@ import {
   type DecisionRequest,
   type OutcomeRequest,
 } from 'src/engine/avora/sales-decisions/sales-request.util';
-import { type EarlierMessage, type MessageKind } from 'src/engine/avora/sales-decisions/sales.types';
+import {
+  type AssignmentRefusal,
+  type EarlierMessage,
+  type MessageKind,
+} from 'src/engine/avora/sales-decisions/sales.types';
 
 const NAMESPACE = '0d9a4f0a-6a63-5c35-8a0e-2f8f5f1b7c42';
 const SEND_VALID_MILLISECONDS = 2 * 60 * 1000;
+// A sender reports as soon as it has sent. What it has not reported by now it
+// will not, and a delivery is not asked for again.
+const REPORT_WAIT_MILLISECONDS = 60 * 60 * 1000;
 const SENDING_ACTIONS = ['SEND', 'SUBSTITUTE'] as const;
 
 const isSending = ({ action }: AvoraSalesDecisionEntity): boolean =>
   (SENDING_ACTIONS as readonly string[]).includes(action);
+
+const validUntil = (now: Date, expiresAt: Date): Date =>
+  new Date(Math.min(now.getTime() + SEND_VALID_MILLISECONDS, expiresAt.getTime()));
+
+// The answer for a sale that was erased. Not logged: nothing may be kept of
+// that sale.
+export const erasedDecision = (
+  tenantId: string,
+  { workspaceId, opportunityId }: OpportunityKey,
+  { idempotencyKey, policyVersion, expiresAt }: DecisionRequest,
+) => ({
+  id: v5(`decision/${workspaceId}/${idempotencyKey}`, NAMESPACE),
+  action: 'SUPPRESS' as const,
+  reason: 'erased' as const,
+  templateVariant: null,
+  notBefore: null,
+  policyVersion,
+  stateVersion: '0',
+  digest: buildSnapshot(tenantId, opportunityId, NO_RECORD, null, []).digest,
+  expiresAt: validUntil(new Date(), expiresAt),
+});
 
 @Injectable()
 export class SalesStore {
@@ -41,11 +70,11 @@ export class SalesStore {
   ) {}
 
   // Found or made, and never changed: the group is fixed before any treatment.
-  // undefined: nobody is being enrolled, and nothing is written.
+  // Nothing is written while nobody is being enrolled.
   async assign(
     workspaceId: string,
     request: AssignmentRequest,
-  ): Promise<AvoraSalesAssignmentEntity | undefined> {
+  ): Promise<AvoraSalesAssignmentEntity | AssignmentRefusal> {
     const { opportunityId, experimentKey, occurredAt } = request;
     const where = { workspaceId, opportunityId, experimentKey };
     const existing = await this.dataSource.manager.findOneBy(AvoraSalesAssignmentEntity, where);
@@ -60,7 +89,7 @@ export class SalesStore {
     });
 
     if (experiment?.enrolling !== true) {
-      return undefined;
+      return 'not_enrolling';
     }
 
     const drawn = drawAssignment(
@@ -74,7 +103,26 @@ export class SalesStore {
     );
 
     return this.dataSource.transaction(async (manager) => {
-      await lockState(manager, { workspaceId, opportunityId });
+      const key = { workspaceId, opportunityId };
+
+      await lockState(manager, key);
+
+      const made = await manager.findOneBy(AvoraSalesAssignmentEntity, where);
+
+      if (isDefined(made)) {
+        return made;
+      }
+
+      const { messageKind } = experiment;
+
+      if ((await this.groupsOf(manager, key, messageKind)).isControl) {
+        return 'control_elsewhere';
+      }
+
+      if (await this.mayHaveBeenSent(manager, key, messageKind)) {
+        return 'already_contacted';
+      }
+
       await manager
         .createQueryBuilder()
         .insert()
@@ -116,7 +164,7 @@ export class SalesStore {
         return this.assertSameQuestion(existing, key, request);
       }
 
-      const assignment = await this.assignmentFor(manager, key, kind);
+      const { assignment } = await this.groupsOf(manager, key, kind);
 
       // A first question goes only to a sale the experiment gave one: one sent
       // to the control group would spoil the comparison.
@@ -131,7 +179,6 @@ export class SalesStore {
         now,
         expiresAt: request.expiresAt,
         isSendingEnabled: context.isSendingEnabled,
-        isPartnerRequest: context.live.isPartnerRequest,
         state: snapshot,
         earlier: await this.earlierMessage(manager, key, kind, now),
         assignment,
@@ -153,9 +200,7 @@ export class SalesStore {
           actor: context.actor,
           occurredAt,
           decidedAt: now,
-          expiresAt: new Date(
-            Math.min(now.getTime() + SEND_VALID_MILLISECONDS, request.expiresAt.getTime()),
-          ),
+          expiresAt: validUntil(now, request.expiresAt),
         })
         .orIgnore()
         .updateEntity(false)
@@ -208,24 +253,49 @@ export class SalesStore {
     });
   }
 
-  // Beside what the sender reported, which it reports as soon as it has sent:
-  // a delivery of a message nobody reported is of no decision here.
-  async recordDelivered(workspaceId: string, messageRef: string, deliveredAt: Date): Promise<void> {
+  // Beside what the sender reported. false: it may still report this one, and
+  // the delivery has to come again.
+  async recordDelivered(
+    workspaceId: string,
+    { messageRef, deliveredAt, sentFor }: {
+      messageRef: string;
+      deliveredAt: Date;
+      sentFor: string | undefined;
+    },
+  ): Promise<boolean> {
     const { manager } = this.dataSource;
+    const reported = await manager.findBy(AvoraSalesDecisionOutcomeEntity, { messageRef });
+    const decisions = await manager.findBy(AvoraSalesDecisionEntity, {
+      workspaceId,
+      id: In(reported.map(({ decisionId }) => decisionId)),
+    });
 
-    for (const outcome of await manager.findBy(AvoraSalesDecisionOutcomeEntity, {
-      messageRef,
-      status: 'sent',
-      deliveredAt: IsNull(),
-    })) {
-      if (await manager.existsBy(AvoraSalesDecisionEntity, { id: outcome.decisionId, workspaceId })) {
-        await manager.update(
-          AvoraSalesDecisionOutcomeEntity,
-          { decisionId: outcome.decisionId },
-          { deliveredAt },
-        );
-      }
+    for (const { id } of decisions) {
+      // A message that arrived was sent, whatever its sender could tell.
+      await manager.update(
+        AvoraSalesDecisionOutcomeEntity,
+        { decisionId: id, status: In(['sent', 'unknown']), deliveredAt: IsNull() },
+        { status: 'sent', deliveredAt },
+      );
     }
+
+    return (
+      decisions.length > 0 ||
+      !isDefined(sentFor) ||
+      !(await this.awaitsReport(manager, { workspaceId, opportunityId: sentFor }))
+    );
+  }
+
+  private async awaitsReport(manager: EntityManager, key: OpportunityKey): Promise<boolean> {
+    const decisions = await manager.findBy(AvoraSalesDecisionEntity, {
+      ...key,
+      kind: 'scout_sms',
+      action: In([...SENDING_ACTIONS]),
+      decidedAt: MoreThan(new Date(Date.now() - REPORT_WAIT_MILLISECONDS)),
+    });
+    const outcomes = await this.outcomesOf(manager, decisions);
+
+    return decisions.some(({ id }) => !outcomes.has(id));
   }
 
   async log({ workspaceId, opportunityId }: OpportunityKey): Promise<{
@@ -299,17 +369,21 @@ export class SalesStore {
     return decision;
   }
 
-  private async assignmentFor(
+  // The group that counts for this kind of message. Being in the control group
+  // of any experiment that still enrols outweighs being treated in another.
+  private async groupsOf(
     manager: EntityManager,
     { workspaceId, opportunityId }: OpportunityKey,
     messageKind: MessageKind,
-  ): Promise<AvoraSalesAssignmentEntity | null> {
+  ): Promise<{ assignment: AvoraSalesAssignmentEntity | null; isControl: boolean }> {
     const experiments = await manager.findBy(AvoraSalesExperimentEntity, {
       workspaceId,
       messageKind,
     });
-
-    return manager.findOne(AvoraSalesAssignmentEntity, {
+    const enrolling = new Set(
+      experiments.filter((experiment) => experiment.enrolling).map(({ key }) => key),
+    );
+    const assignments = await manager.find(AvoraSalesAssignmentEntity, {
       where: {
         workspaceId,
         opportunityId,
@@ -317,6 +391,28 @@ export class SalesStore {
       },
       order: { assignedAt: 'DESC' },
     });
+    const control = assignments.find(
+      ({ arm, experimentKey }) => arm === 'control' && enrolling.has(experimentKey),
+    );
+
+    return { assignment: control ?? assignments[0] ?? null, isControl: isDefined(control) };
+  }
+
+  // Approved, and nobody has said that it did not go.
+  private async mayHaveBeenSent(
+    manager: EntityManager,
+    { workspaceId, opportunityId }: OpportunityKey,
+    kind: MessageKind,
+  ): Promise<boolean> {
+    const decisions = await manager.findBy(AvoraSalesDecisionEntity, {
+      workspaceId,
+      opportunityId,
+      kind,
+      action: In([...SENDING_ACTIONS]),
+    });
+    const outcomes = await this.outcomesOf(manager, decisions);
+
+    return decisions.some(({ id }) => outcomes.get(id)?.status !== 'not_sent');
   }
 
   private async earlierMessage(

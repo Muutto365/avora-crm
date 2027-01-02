@@ -12,7 +12,7 @@ export const MESSAGE_ID = '0193a5b2-7c41-7d10-8e2f-4a5b6c7d8e9f';
 export const SOURCE = `kyyhky:${TENANT}:message/${MESSAGE_ID}`;
 export const SHA256 = 'a'.repeat(64);
 
-export const at = (time: string): Date => new Date(`2027-01-02T${time}:00Z`);
+export const at = (time: string): Date => new Date(`2026-11-04T${time}:00Z`);
 
 // One observation as the parser hands it on. The source is its time of day, so
 // two of them are two messages.
@@ -22,7 +22,7 @@ export const observed = (
   time: string,
   overrides: Partial<CommercialChange> = {},
 ): CommercialChange => {
-  const sourceRef = `kyyhky:${TENANT}:message/${time.replace(':', '-')}`;
+  const sourceRef = `kyyhky:${TENANT}:message/0193a5b2-7c41-7d10-8e2f-00000000${time.replace(':', '')}`;
 
   return {
     idempotencyKey: observationKey([sourceRef, 'r1', tool, 0, 5]),

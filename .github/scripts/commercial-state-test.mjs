@@ -372,6 +372,43 @@ export const commercialStateChecks = async ({ check, defaultUrl }) => {
       corrected.status === 200 && corrected.json.state?.resolution === 'awaiting_us' && corrected.json.state?.version === 4,
       corrected,
     );
+    const member = staffToken({ sub: randomUUID(), roles: ['crm-member'] });
+    const memberMay = async (update) => {
+      const metadata = (query, variables) =>
+        call(ENABLED_URL, '/metadata', { token: as(people[0]), body: { query, variables } });
+      const roles = await metadata('query { getRoles { id label } }');
+      const role = roles.json?.data?.getRoles?.find(({ label }) => label === 'Member');
+      const result = await metadata(
+        'mutation ($input: UpdateRoleInput!) { updateOneRole(updateRoleInput: $input) { id } }',
+        { input: { id: role?.id, update } },
+      );
+      check('commercial state: set what a member may do', Boolean(result.json?.data?.updateOneRole?.id), result);
+    };
+    const memberReads = () => onState('commercial-history', { method: 'GET', token: member });
+    const asMember = await memberReads();
+    check('commercial state: a member who may read sees it', asMember.status === 200, asMember);
+    const writes = { canUpdateAllObjectRecords: false, canSoftDeleteAllObjectRecords: false, canDestroyAllObjectRecords: false };
+    await memberMay(writes);
+    for (const [path, body] of [
+      ['claim', undefined],
+      ['release', { held_by: winners[0] }],
+      ['corrections', { ...correction, idempotency_key: randomUUID(), expected_version: 4 }],
+    ]) {
+      const refused = await onState(path, { token: member, body });
+      check(`commercial state: a role that may not update gets no ${path} (403)`, refused.status === 403, refused);
+    }
+    const stillReads = await memberReads();
+    check('commercial state: and may still read', stillReads.status === 200, stillReads);
+    await memberMay({ ...writes, canReadAllObjectRecords: false });
+    const blind = await memberReads();
+    check('commercial state: a role that may not read gets nothing (403)', blind.status === 403, blind);
+    await memberMay({
+      canReadAllObjectRecords: true,
+      canUpdateAllObjectRecords: true,
+      canSoftDeleteAllObjectRecords: true,
+      canDestroyAllObjectRecords: true,
+    });
+
     const stale = await onState('corrections', {
       token: as(other),
       body: { ...correction, idempotency_key: randomUUID() },

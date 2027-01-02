@@ -23,6 +23,8 @@ import {
 
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/;
 const EXPERIMENT_KEY_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+const MESSAGE_REFERENCE_PATTERN =
+  /:message\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const POLICY_VERSION_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 
 type Caller = { tenantId: string; now: number };
@@ -123,13 +125,20 @@ export type OutcomeRequest = {
   occurredAt: Date;
 };
 
+const readMessageReference = (value: unknown, tenantId: string): string =>
+  readPattern(
+    readReference(value, tenantId, 'message_ref'),
+    MESSAGE_REFERENCE_PATTERN,
+    'message_ref',
+  );
+
 export const parseOutcomeRequest = (body: unknown, { tenantId, now }: Caller): OutcomeRequest => {
   const request = readRecord(body, 'body', ['status', 'message_ref', 'occurred_at']);
 
   return {
     status: readOneOf(request.status, OUTCOME_STATUSES, 'status'),
     messageRef: isDefined(request.message_ref)
-      ? readReference(request.message_ref, tenantId, 'message_ref')
+      ? readMessageReference(request.message_ref, tenantId)
       : null,
     occurredAt: readOccurredAt(request.occurred_at, now),
   };

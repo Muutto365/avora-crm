@@ -12,7 +12,20 @@ export const assignmentResponse = (assignment: AvoraSalesAssignmentEntity) => ({
   assigned_at: assignment.assignedAt.toISOString(),
 });
 
-export const decisionResponse = (decision: AvoraSalesDecisionEntity) => ({
+export const decisionResponse = (
+  decision: Pick<
+    AvoraSalesDecisionEntity,
+    | 'id'
+    | 'action'
+    | 'reason'
+    | 'templateVariant'
+    | 'notBefore'
+    | 'policyVersion'
+    | 'stateVersion'
+    | 'digest'
+    | 'expiresAt'
+  >,
+) => ({
   decision_id: decision.id,
   action: decision.action,
   reason: decision.reason,

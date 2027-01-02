@@ -23,7 +23,10 @@ import {
   type LeadView,
 } from 'src/engine/avora/booking-events/booking-view.client';
 import { newestStageMarker } from 'src/engine/avora/booking-events/booking-stage-marker.util';
-import { type SalesFieldsService } from 'src/engine/avora/provisioning/sales-fields.service';
+import {
+  PARTNER_REQUEST_FIELDS,
+  type SalesFieldsService,
+} from 'src/engine/avora/provisioning/sales-fields.service';
 import { type WorkspaceOrmManager } from 'src/engine/twenty-orm/workspace-orm.manager';
 import { CompanyWorkspaceEntity } from 'src/modules/company/standard-objects/company.workspace-entity';
 import { NoteTargetWorkspaceEntity } from 'src/modules/note/standard-objects/note-target.workspace-entity';
@@ -52,6 +55,7 @@ const leadEvent = (
     module: 'moving',
     leadId: '3f0c7a52-9d1e-4b6a-8c2f-5e7d9a1b4c30',
   },
+  isPartnerRequest: name === 'partner_requested',
   occurredAt: '2026-12-14T09:00:00Z',
   actor: 'system:booking/funnel',
 });
@@ -260,7 +264,7 @@ const setUp = () => {
       },
     ),
   };
-  const salesFields = { ensureForWorkspace: jest.fn() };
+  const salesFields = { ensureForWorkspace: jest.fn<Promise<void>, unknown[]>() };
   const writer = new BookingCrmWriterService(
     manager as unknown as WorkspaceOrmManager,
     salesFields as unknown as SalesFieldsService,
@@ -1679,6 +1683,232 @@ describe('BookingCrmWriterService and a move whose date was changed', () => {
     expect(stage()).toBe('CUSTOMER');
   });
 
+  const other = `booking:${TENANT}:booking/moving/BK-OTHER`;
+  const otherBooked = (
+    name: BookingEvent['name'],
+    suffix: number,
+    isOpportunityOpen?: boolean,
+  ): BookingEvent => ({
+    ...booked(name, suffix),
+    booking: { ...booked(name, suffix).booking, reference: other, bookingId: 'BK-OTHER' },
+    ...(isOpportunityOpen === undefined ? {} : { isOpportunityOpen }),
+  });
+
+  it('is neither lost nor un-won by what ends while another of it is open', async () => {
+    const { rootEvent, continued, writer, book, stage, storedNotes } = begin();
+    const closeRoot = (isOpportunityOpen: boolean) =>
+      writer.writeLead(
+        WORKSPACE_ID,
+        {
+          ...leadEvent('closed', id(isOpportunityOpen ? 20 : 21)),
+          opportunityLead: root,
+          outcome: 'lost',
+          isOpportunityOpen,
+        },
+        makeLeadView({ status: 'closed' }),
+      );
+
+    await rootEvent();
+    await continued('agreement_opened', 11);
+    await closeRoot(true);
+    expect(stage()).toBe('PRICE_SEEN');
+    expect([...storedNotes.values()].some(({ bodyV2 }) => bodyV2.markdown.includes('is open'))).toBe(
+      true,
+    );
+
+    await book('created', 12, 'confirmed');
+    await writer.write(
+      WORKSPACE_ID,
+      otherBooked('created', 13),
+      makeView({ booking: other, status: 'confirmed', lead: CONTINUED }),
+    );
+
+    for (const [name, status] of [
+      ['cancelled', 'cancelled'],
+      ['no_show', 'no_show'],
+      ['dropped', 'dropped'],
+    ] as const) {
+      await writer.write(
+        WORKSPACE_ID,
+        otherBooked(name, 14, true),
+        makeView({ booking: other, status, lead: CONTINUED }),
+      );
+      expect(stage()).toBe('CUSTOMER');
+    }
+
+    await book('cancelled', 15, 'cancelled');
+    expect(stage()).toBe('FOLLOW_UP');
+    await closeRoot(false);
+    expect(stage()).toBe('LOST');
+  });
+
+  it('starts open when the first that is heard of it is another lead’s closing', async () => {
+    const { writer, stage } = begin();
+
+    await writer.writeLead(
+      WORKSPACE_ID,
+      {
+        ...leadEvent('closed', id(20)),
+        opportunityLead: root,
+        outcome: 'lost',
+        isOpportunityOpen: true,
+      },
+      makeLeadView({ status: 'closed' }),
+    );
+    expect(stage()).toBe('PRICE_SEEN');
+  });
+
+  it('stays won when another booking of it waits for review', async () => {
+    const { rootEvent, writer, book, stage } = begin();
+
+    await rootEvent();
+    await book('created', 12, 'confirmed');
+    await writer.write(
+      WORKSPACE_ID,
+      otherBooked('review_requested', 13),
+      makeView({ booking: other, status: 'pending_review', lead: CONTINUED }),
+    );
+    expect(stage()).toBe('CUSTOMER');
+    // The booking that won it can go back to review.
+    await book('review_requested', 14, 'pending_review');
+    expect(stage()).toBe('MANUAL_REVIEW');
+  });
+
+  it('stays in review when the customer looks at an agreement again', async () => {
+    const { rootEvent, continued, book, stage } = begin();
+
+    await rootEvent();
+    await book('review_requested', 12, 'pending_review');
+    await continued('agreement_opened', 13);
+    expect(stage()).toBe('MANUAL_REVIEW');
+  });
+
+  it('gets an opportunity of its own when the first was put in the trash', async () => {
+    const { rootEvent, continued, book, records } = begin();
+    const ownId = opportunityIdForLead(CONTINUED);
+
+    await rootEvent();
+    records.set(LEAD_OPPORTUNITY_ID, {
+      ...records.get(LEAD_OPPORTUNITY_ID),
+      deletedAt: new Date(),
+    });
+    await continued('agreement_opened', 11);
+    expect(records.get(ownId)).toMatchObject({ stage: 'PRICE_SEEN' });
+
+    await book('created', 12, 'confirmed');
+    expect(records.get(ownId)).toMatchObject({ stage: 'CUSTOMER' });
+    expect(records.get(LEAD_OPPORTUNITY_ID)).toMatchObject({ stage: 'PRICE_SEEN' });
+    expect(records.size).toBe(2);
+  });
+
+  it('is open again when the customer goes on after a person gave it up', async () => {
+    const { rootEvent, continued, records, stage } = begin();
+    const giveUp = () =>
+      records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), stage: 'LOST' });
+
+    await rootEvent();
+    await continued('agreement_opened', 11);
+    giveUp();
+    // Delivered again: nothing new from the customer.
+    await continued('agreement_opened', 11);
+    expect(stage()).toBe('LOST');
+    await continued('agreement_opened', 12);
+    expect(stage()).toBe('PRICE_SEEN');
+  });
+
+  describe('shows the newest lead’s date, name and price', () => {
+    const later = (suffix: number, view: Partial<LeadView> = {}) => ({
+      event: { ...continuedEvent('agreement_opened', suffix), occurredAt: '2026-12-20T10:00:00Z' },
+      view: continuedView({ quoted_price: { amount: '999.00', currency: 'EUR' }, ...view }),
+    });
+    const first = () => ({
+      event: {
+        ...leadEvent('agreement_opened', id(10)),
+        opportunityLead: root,
+        occurredAt: '2026-12-15T10:00:00Z',
+      },
+      view: makeLeadView({ quoted_price: { amount: '420.50', currency: 'EUR' } }),
+    });
+    const NEWEST = {
+      name: expect.stringContaining('2027-04-01'),
+      closeDate: new Date('2027-04-01'),
+      amount: { amountMicros: 999_000_000, currencyCode: 'EUR' },
+    };
+
+    it('in whatever order they are heard of', async () => {
+      for (const order of [
+        [first(), later(11)],
+        [later(11), first()],
+        [first(), later(11), { ...first(), event: { ...first().event, id: id(12) } }],
+      ]) {
+        const { writer, records } = begin();
+
+        for (const { event, view } of order) {
+          await writer.writeLead(WORKSPACE_ID, event, view);
+        }
+
+        expect(records.get(LEAD_OPPORTUNITY_ID)).toMatchObject(NEWEST);
+      }
+    });
+
+    it('but keeps each that a person wrote', async () => {
+      const edits = {
+        name: 'Matti, two vans',
+        closeDate: new Date('2027-03-15'),
+        amount: { amountMicros: 400_000_000, currencyCode: 'EUR' },
+      };
+
+      for (const [field, value] of Object.entries(edits)) {
+        const { writer, records } = begin();
+
+        await writer.writeLead(WORKSPACE_ID, first().event, first().view);
+        records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), [field]: value });
+        await writer.writeLead(WORKSPACE_ID, later(11).event, later(11).view);
+        expect(records.get(LEAD_OPPORTUNITY_ID)).toMatchObject({ ...NEWEST, [field]: value });
+      }
+    });
+  });
+
+  it('is written again when it was won while an agreement was opened', async () => {
+    const { rootEvent, continued, repository, stage } = begin();
+    const opportunities = repository(OpportunityWorkspaceEntity);
+
+    await rootEvent();
+
+    const update = opportunities.update.getMockImplementation()!;
+
+    opportunities.update.mockImplementationOnce(async (criteria, partial) => {
+      await update(LEAD_OPPORTUNITY_ID, { stage: 'CUSTOMER' });
+
+      return update(criteria, partial);
+    });
+    await expect(continued('quote_saved', 12)).rejects.toThrow('moved while');
+    await continued('quote_saved', 12);
+    expect(stage()).toBe('CUSTOMER');
+  });
+
+  it('takes two leads closed at the same moment for two closings', async () => {
+    const { rootEvent, continued, writer, stage, storedNotes } = begin();
+    const closed_at = new Date().toISOString();
+    const closing = { note: null, closed_at, do_not_contact: false };
+    const close = (event: LeadEvent, view: LeadView) =>
+      writer.writeLead(WORKSPACE_ID, { ...event, outcome: 'lost', occurredAt: closed_at }, view);
+
+    await rootEvent();
+    await continued('agreement_opened', 11);
+    await close(
+      { ...leadEvent('closed', id(20)), opportunityLead: root, isOpportunityOpen: true },
+      makeLeadView({ status: 'closed', closing }),
+    );
+    expect(stage()).toBe('PRICE_SEEN');
+
+    const notes = storedNotes.size;
+
+    await close(continuedEvent('closed', 21), continuedView({ status: 'closed', closing }));
+    expect(stage()).toBe('LOST');
+    expect(storedNotes.size).toBe(notes + 1);
+  });
+
   it('is two opportunities without the first lead named, as before', async () => {
     const { rootEvent, writer, records } = begin();
     const { opportunityLead: _, ...plain } = continuedEvent('agreement_opened', 11);
@@ -1686,6 +1916,235 @@ describe('BookingCrmWriterService and a move whose date was changed', () => {
     await rootEvent();
     await writer.writeLead(WORKSPACE_ID, plain, continuedView());
     expect(records.size).toBe(2);
+  });
+});
+
+describe('BookingCrmWriterService and partner move requests', () => {
+  const COMPANY_ID = '5b1f0c7e-2a3d-4e5f-8a9b-0c1d2e3f4a5b';
+  const CUSTOMER = `crm:${TENANT}:company/${COMPANY_ID}`;
+  const NO_CONTACT = { name: null, email: null, phone: null };
+  const partnerView = (overrides: Partial<LeadView> = {}): LeadView =>
+    makeLeadView({
+      kind: 'partner_request',
+      customer: CUSTOMER,
+      contact: NO_CONTACT,
+      marketing_consent: null,
+      ...overrides,
+    });
+  const declined = (id = '0193a5b2-0000-7000-8000-000000000041'): LeadEvent => ({
+    ...leadEvent('closed', id),
+    outcome: 'lost',
+  });
+  const setUpPartner = (
+    company: Record<string, unknown> | null = { id: COMPANY_ID, name: 'Kumppani Oy' },
+    fieldType = 'BOOLEAN',
+  ) => {
+    const context = setUp();
+    let fields: Record<string, unknown> = {};
+
+    context.repository(CompanyWorkspaceEntity).findOne.mockImplementation(
+      async ({ where }: { where: { id: string } }) => (where.id === COMPANY_ID ? company : null),
+    );
+    Object.assign(context.repository(OpportunityWorkspaceEntity), {
+      internalContext: {
+        objectIdByNameSingular: { opportunity: 'opportunity-object' },
+        flatObjectMetadataMaps: {
+          byUniversalIdentifier: {
+            opportunity: { id: 'opportunity-object', fieldIds: ['partner-field'] },
+          },
+          universalIdentifierById: { 'opportunity-object': 'opportunity' },
+          universalIdentifiersByApplicationId: {},
+        },
+        get flatFieldMetadataMaps() {
+          return {
+            byUniversalIdentifier: fields,
+            universalIdentifierById: { 'partner-field': 'partner' },
+            universalIdentifiersByApplicationId: {},
+          };
+        },
+      },
+    });
+    // The workspace has the field once it was asked for.
+    context.salesFields.ensureForWorkspace.mockImplementation(async (_, wanted) => {
+      if (wanted === PARTNER_REQUEST_FIELDS) {
+        fields = { partner: { id: 'partner-field', name: 'partnerRequest', type: fieldType } };
+      }
+    });
+
+    return context;
+  };
+  const expectNobodyNew = ({ repository }: ReturnType<typeof setUp>) => {
+    expect(repository(CompanyWorkspaceEntity).insert).not.toHaveBeenCalled();
+    expect(repository(CompanyWorkspaceEntity).update).not.toHaveBeenCalled();
+    expect(repository(PersonWorkspaceEntity).insert).not.toHaveBeenCalled();
+    expect(repository(PersonWorkspaceEntity).update).not.toHaveBeenCalled();
+  };
+
+  it('puts the request on the partner’s own company, waiting for review, with no contact', async () => {
+    const context = setUpPartner();
+
+    await context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+
+    const record = context.records.get(LEAD_OPPORTUNITY_ID);
+
+    expect(record).toMatchObject({
+      name: 'Moving – 2027-03-01 – Kumppani Oy',
+      companyId: COMPANY_ID,
+      stage: 'MANUAL_REVIEW',
+      partnerRequest: true,
+    });
+    expect(record).not.toHaveProperty('pointOfContactId');
+    expectNobodyNew(context);
+    expect([...context.storedNotes.values()][0]).toMatchObject({
+      title: 'Partner move request',
+      bodyV2: { markdown: expect.stringContaining(`Contracting customer: ${CUSTOMER}`) },
+    });
+  });
+
+  it('makes no company for a partner the CRM does not have, and says so', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const context = setUpPartner(null);
+
+    await context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+
+    expect(context.records.get(LEAD_OPPORTUNITY_ID)).not.toHaveProperty('companyId');
+    expectNobodyNew(context);
+    expect([...context.storedNotes.values()][0].bodyV2.markdown).toContain('link the right one by hand');
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('closes a declined request, and keeps it closed when the request is delivered again', async () => {
+    const { writer, records } = setUpPartner();
+
+    await writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+    await writer.writeLead(
+      WORKSPACE_ID,
+      declined(),
+      partnerView({ status: 'closed', closing: null }),
+    );
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('LOST');
+
+    await writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('LOST');
+  });
+
+  it('starts one that was declined before its event came as lost', async () => {
+    const { writer, records } = setUpPartner();
+
+    await writer.writeLead(
+      WORKSPACE_ID,
+      leadEvent('partner_requested'),
+      partnerView({ status: 'closed', closing: null }),
+    );
+    expect(records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('LOST');
+  });
+
+  it('writes the accepted booking to the same opportunity, still without the person moved', async () => {
+    const context = setUpPartner();
+
+    await context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+    // People clear the timeline and link somebody of the partner's; the
+    // booking service does not say who the customer is.
+    context.storedNotes.clear();
+    await context.writer.write(
+      WORKSPACE_ID,
+      bookingEvent('created'),
+      makeView({ lead: LEAD_REFERENCE }),
+    );
+
+    expect(context.records.size).toBe(1);
+    expect(context.records.get(LEAD_OPPORTUNITY_ID)).toMatchObject({
+      stage: 'CUSTOMER',
+      companyId: COMPANY_ID,
+    });
+    expect(context.records.get(LEAD_OPPORTUNITY_ID)).not.toHaveProperty('pointOfContactId');
+    expectNobodyNew(context);
+    expect(JSON.stringify([...context.storedNotes.values()])).not.toMatch(/asiakas@|040 123/);
+  });
+
+  it('takes what an ordinary view says of a stored request for a partner’s', async () => {
+    const context = setUpPartner();
+
+    await context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+    await context.writer.writeLead(WORKSPACE_ID, declined(), makeLeadView({ status: 'closed', closing: null }));
+    expectNobodyNew(context);
+    expect(context.records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('LOST');
+  });
+
+  it('keeps the person moved out of the booking’s own opportunity when the request’s was trashed', async () => {
+    const context = setUpPartner();
+
+    await context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+    context.records.set(LEAD_OPPORTUNITY_ID, {
+      ...context.records.get(LEAD_OPPORTUNITY_ID),
+      deletedAt: new Date(),
+    });
+    await context.writer.write(WORKSPACE_ID, bookingEvent('created'), makeView({ lead: LEAD_REFERENCE }));
+    expect(context.stored.record).toMatchObject({ partnerRequest: true });
+    expectNobodyNew(context);
+  });
+
+  it('writes nothing while the fact has no field to be stored in', async () => {
+    const context = setUpPartner(undefined, 'TEXT');
+
+    await expect(
+      context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView()),
+    ).rejects.toThrow('partnerRequest is TEXT');
+    expect(context.records.size).toBe(0);
+  });
+
+  it('links no company by another tenant’s reference', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const context = setUpPartner();
+
+    await context.writer.write(
+      WORKSPACE_ID,
+      bookingEvent('created'),
+      makeView({ customer: CUSTOMER.replace(TENANT, '7a8b9c0d-1e2f-4a3b-9c5d-6e7f8a9b0c1d') }),
+    );
+    expect(context.stored.record).toMatchObject({ partnerRequest: true });
+    expect(context.stored.record).not.toHaveProperty('companyId');
+    warn.mockRestore();
+  });
+
+  it('stores nothing of the kind for anybody else', async () => {
+    const { writer, records, salesFields } = setUpPartner();
+
+    await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+    expect(records.get(LEAD_OPPORTUNITY_ID)).not.toHaveProperty('partnerRequest');
+    expect(salesFields.ensureForWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('knows a partner’s booking by its customer when no lead was written', async () => {
+    const context = setUpPartner();
+
+    await context.writer.write(WORKSPACE_ID, bookingEvent('created'), makeView({ customer: CUSTOMER }));
+    expect(context.stored.record).toMatchObject({
+      name: 'Moving – 2027-03-01 – Kumppani Oy',
+      companyId: COMPANY_ID,
+    });
+    expectNobodyNew(context);
+  });
+
+  it('does not mark the partner’s own people when the person moved wants no contact', async () => {
+    const context = setUpPartner();
+
+    await context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+    context.records.set(LEAD_OPPORTUNITY_ID, {
+      ...context.records.get(LEAD_OPPORTUNITY_ID),
+      pointOfContactId: 'partner-person',
+    });
+    context.repository(PersonWorkspaceEntity).findOne.mockResolvedValue({ id: 'partner-person' });
+    await context.writer.writeLead(
+      WORKSPACE_ID,
+      declined(),
+      partnerView({
+        status: 'closed',
+        closing: { note: null, closed_at: new Date().toISOString(), do_not_contact: true },
+      }),
+    );
+    expect(context.repository(PersonWorkspaceEntity).update).not.toHaveBeenCalled();
   });
 });
 
@@ -1701,6 +2160,7 @@ describe('BookingCrmWriterService and business removal requests', () => {
       module: 'removal',
       leadId: '7c2e9a10-4b3d-4f6e-9a1b-2c3d4e5f6a7b',
     },
+    isPartnerRequest: false,
     occurredAt: '2026-12-16T09:00:00Z',
     actor: 'system:booking/funnel',
   });

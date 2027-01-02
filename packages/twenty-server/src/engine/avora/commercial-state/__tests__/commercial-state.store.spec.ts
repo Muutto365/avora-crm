@@ -10,15 +10,18 @@ import {
   decided,
   observed,
 } from 'src/engine/avora/commercial-state/__tests__/commercial-state-fixtures-for-spec';
+import { AvoraErasedOpportunityEntity } from 'src/engine/avora/commercial-state/avora-erased-opportunity.entity';
 import { AvoraOpportunityCommercialChangeEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-change.entity';
 import { AvoraOpportunityCommercialStateEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-state.entity';
 import {
   CommercialStateStore,
+  eraseWorkspace,
   type OpportunityKey,
   VersionConflictError,
 } from 'src/engine/avora/commercial-state/commercial-state.store';
 import { AvoraSalesDecisionOutcomeEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision-outcome.entity';
 import { AvoraSalesDecisionEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision.entity';
+import { AvoraSalesExperimentEntity } from 'src/engine/avora/sales-decisions/avora-sales-experiment.entity';
 
 const CLAIMERS = Array.from({ length: 12 }, (_, index) => `person-${index}`);
 
@@ -80,6 +83,8 @@ describeWithDatabase('CommercialStateStore on Postgres', () => {
   beforeAll(async () => {
     jest.useRealTimers();
     database = await createTestDatabase([
+      AvoraSalesExperimentEntity,
+      AvoraErasedOpportunityEntity,
       AvoraOpportunityCommercialChangeEntity,
       AvoraOpportunityCommercialStateEntity,
       AvoraSalesDecisionEntity,
@@ -280,6 +285,23 @@ describeWithDatabase('CommercialStateStore on Postgres', () => {
   });
 
   describe('corrections', () => {
+    it('holds against what a clock that runs ahead had stamped later', async () => {
+      const key = newKey();
+      const ahead = new Date(Date.now() + 4 * 60 * 1000);
+
+      await store.record(key, [
+        observed('record_outcome', 'declined', '09:00', { occurredAt: ahead }),
+      ]);
+      await store.record(key, [
+        decided('set_resolution', 'awaiting_us', '10:00', { occurredAt: new Date() }),
+      ]);
+      expect(await stateOf(key)).toMatchObject({ resolution: 'awaiting_us' });
+
+      const { changes } = await store.read(key);
+
+      expect(changes.every(({ occurredAt }) => occurredAt < ahead)).toBe(true);
+    });
+
     it('refuses one made against an older version, whole', async () => {
       const key = newKey();
 
@@ -365,5 +387,26 @@ describeWithDatabase('CommercialStateStore on Postgres', () => {
 
     expect(await store.read(key)).toEqual({ state: null, changes: [] });
     expect((await store.read(other)).changes).toHaveLength(1);
+
+    const erased = await database.dataSource.getRepository(AvoraErasedOpportunityEntity).find();
+
+    expect(erased).toMatchObject([key]);
+    await expect(store.erase(key)).resolves.toBeUndefined();
+  });
+
+  it('erases all of a workspace, and nothing of another', async () => {
+    const [key, erased] = [newKey(), newKey()];
+    const other = { workspaceId: randomUUID(), opportunityId: randomUUID() };
+
+    await store.record(key, [observed('record_outcome', 'declined', '07:00')]);
+    await store.record(other, [observed('record_outcome', 'declined', '07:00')]);
+    await store.erase(erased);
+    await eraseWorkspace(database.dataSource, workspaceId);
+
+    expect(await store.read(key)).toEqual({ state: null, changes: [] });
+    expect((await store.read(other)).changes).toHaveLength(1);
+    expect(
+      await database.dataSource.getRepository(AvoraErasedOpportunityEntity).findBy({ workspaceId }),
+    ).toEqual([]);
   });
 });

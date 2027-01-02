@@ -25,7 +25,8 @@ export const drawAssignment = (
   const digest = createHash('sha256').update(`${key}/${version}/${opportunityId}`).digest('hex');
   const draw = parseInt(digest.slice(0, DRAW_HEX_DIGITS), 16) / DRAW_RANGE;
 
-  const probability = 1 - controlProbability;
+  // To the four decimals the share is stored with: 1 - 0.7 is not 0.3.
+  const probability = Number((1 - controlProbability).toFixed(4));
 
   if (draw < controlProbability) {
     return { arm: 'control', variant: null, probability };

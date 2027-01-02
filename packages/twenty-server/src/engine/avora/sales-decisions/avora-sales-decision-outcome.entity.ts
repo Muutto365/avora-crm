@@ -2,8 +2,7 @@ import { Column, Entity, PrimaryColumn } from 'typeorm';
 
 import { type OutcomeStatus } from 'src/engine/avora/sales-decisions/sales.types';
 
-// The table and its checks are created by the 2.37 instance command
-// add-avora-sales-experiments-and-decisions.
+// The table and its checks are made in engine/avora/schema.
 @Entity({ name: 'avoraSalesDecisionOutcome', schema: 'core' })
 export class AvoraSalesDecisionOutcomeEntity {
   @PrimaryColumn({ type: 'uuid' })
