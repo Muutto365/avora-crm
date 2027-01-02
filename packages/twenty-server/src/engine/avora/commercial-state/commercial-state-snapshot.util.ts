@@ -50,7 +50,9 @@ export const buildSnapshot = (
             claimed_at: state.claimedAt.toISOString(),
           }
         : { type: 'none', subject: null, claimed_at: null },
-    contact_restriction: known.contactRestriction,
+    contact_restriction:
+      known.contactRestrictions[known.contactRestrictions.length - 1] ?? 'none',
+    contact_restrictions: known.contactRestrictions,
     do_not_contact: live.doNotContact,
     promise_ref: known.promiseTaskRef,
   };

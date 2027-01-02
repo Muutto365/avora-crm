@@ -33,8 +33,8 @@ export class AvoraOpportunityCommercialStateEntity {
   @Column({ type: 'text', nullable: true })
   resolutionUntilReason: UntilReason | null;
 
-  @Column({ type: 'text', default: 'none' })
-  contactRestriction: ContactRestriction;
+  @Column({ type: 'text', array: true, default: '{}' })
+  contactRestrictions: ContactRestriction[];
 
   @Column({ type: 'text', nullable: true })
   promiseTaskRef: string | null;

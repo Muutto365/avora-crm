@@ -295,7 +295,7 @@ const readCorrectedValue = (
     case 'contact_restriction':
       return {
         kind: 'set_contact_restriction',
-        code: readOneOf(set.value, CONTACT_RESTRICTIONS, 'set.value'),
+        code: readOneOf(set.value, ['none', ...CONTACT_RESTRICTIONS] as const, 'set.value'),
         taskRef: null,
         ...noDate,
       };

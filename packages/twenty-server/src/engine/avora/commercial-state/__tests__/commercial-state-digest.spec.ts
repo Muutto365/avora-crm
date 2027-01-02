@@ -22,6 +22,7 @@ const INPUTS: DecisionInputs = {
   resolution_until_reason: null,
   ownership: { type: 'none', subject: null, claimed_at: null },
   contact_restriction: 'none',
+  contact_restrictions: [],
   do_not_contact: false,
   promise_ref: null,
 };
@@ -40,6 +41,7 @@ const ANOTHER: { [TKey in keyof DecisionInputs]: unknown } = {
   resolution_until_reason: 'keys',
   ownership: { type: 'human', subject: 'person-1', claimed_at: '2027-01-02T10:00:00.000Z' },
   contact_restriction: 'sms_only',
+  contact_restrictions: ['sms_only'],
   do_not_contact: null,
   promise_ref: `kajo:${TENANT}:task/TEH-12`,
 };
@@ -89,7 +91,7 @@ describe('buildSnapshot', () => {
     resolution: 'awaiting_customer',
     resolutionUntil: null,
     resolutionUntilReason: null,
-    contactRestriction: 'none',
+    contactRestrictions: [],
     promiseTaskRef: null,
     claimedBySubject: null,
     claimedAt: null,
@@ -108,6 +110,21 @@ describe('buildSnapshot', () => {
     expect(snapshot(overrides).digest).not.toBe(snapshot().digest);
   });
 
+  it('answers every restriction that holds, and the strictest by itself', () => {
+    expect(
+      buildSnapshot(
+        TENANT,
+        OPPORTUNITY_ID,
+        live,
+        { ...state, contactRestrictions: ['no_calls', 'no_automated'] },
+        [],
+      ),
+    ).toMatchObject({
+      contact_restriction: 'no_automated',
+      contact_restrictions: ['no_calls', 'no_automated'],
+    });
+  });
+
   it('digests exactly what it answers', () => {
     const { digest, evidence_refs: _, ...inputs } = snapshot();
 
@@ -121,6 +138,7 @@ describe('buildSnapshot', () => {
       intent: 'unknown',
       resolution: 'unanswered',
       contact_restriction: 'none',
+      contact_restrictions: [],
       ownership: { type: 'none', subject: null, claimed_at: null },
       evidence_refs: [],
     });

@@ -31,7 +31,7 @@ export type CommercialProjection = {
   resolution: CommercialResolution;
   resolutionUntil: string | null;
   resolutionUntilReason: UntilReason | null;
-  contactRestriction: ContactRestriction;
+  contactRestrictions: ContactRestriction[];
   promiseTaskRef: string | null;
 };
 
@@ -127,22 +127,24 @@ const projectResolution = (
   };
 };
 
-const strictness = (restriction: string | null): number =>
-  CONTACT_RESTRICTIONS.findIndex((candidate) => candidate === restriction);
-
-// Observations only ever tighten it. Loosening what a customer asked for takes
-// a person, whose decision stands until the customer says something newer.
-const projectRestriction = (changes: readonly ProjectableChange[]): ContactRestriction => {
-  const { newest: decision } = newestOf(changes, ['set_contact_restriction']);
-  const asked = changes.filter(
-    ({ kind, occurredAt }) =>
-      kind === 'record_contact_preference' &&
-      (!isDefined(decision) || occurredAt.getTime() > decision.occurredAt.getTime()),
+// Each one asked for adds to those that hold, in the order of their list. Only
+// a person lifts any: all of them by deciding "none", or one by taking back
+// the change that set it.
+const projectRestrictions = (changes: readonly ProjectableChange[]): ContactRestriction[] => {
+  const lifted = changes
+    .filter(({ kind, code }) => kind === 'set_contact_restriction' && code === 'none')
+    .pop();
+  const asked = new Set(
+    changes
+      .filter(
+        (change) =>
+          ['record_contact_preference', 'set_contact_restriction'].includes(change.kind) &&
+          (!isDefined(lifted) || byTimeThenAuthority(change, lifted) > 0),
+      )
+      .map(({ code }) => code),
   );
 
-  return CONTACT_RESTRICTIONS[
-    Math.max(0, strictness(decision?.code ?? null), ...asked.map(({ code }) => strictness(code)))
-  ];
+  return CONTACT_RESTRICTIONS.filter((restriction) => asked.has(restriction));
 };
 
 // The state is derived from the whole history, never stepped from the last
@@ -156,7 +158,7 @@ export const projectCommercialState = (
   return {
     intent: projectIntent(active),
     ...projectResolution(active),
-    contactRestriction: projectRestriction(active),
+    contactRestrictions: projectRestrictions(active),
     promiseTaskRef: newestOf(active, ['set_promise']).newest?.taskRef ?? null,
   };
 };

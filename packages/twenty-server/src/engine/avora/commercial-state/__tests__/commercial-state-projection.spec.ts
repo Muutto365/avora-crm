@@ -27,7 +27,7 @@ describe('projectCommercialState', () => {
       resolution: 'unanswered',
       resolutionUntil: null,
       resolutionUntilReason: null,
-      contactRestriction: 'none',
+      contactRestrictions: [],
       promiseTaskRef: null,
     });
   });
@@ -50,7 +50,7 @@ describe('projectCommercialState', () => {
         resolution: 'resolved_no_reminder',
         resolutionUntil: '2027-02-01',
         resolutionUntilReason: 'keys',
-        contactRestriction: 'sms_only',
+        contactRestrictions: ['sms_only'],
         promiseTaskRef: null,
       });
     }
@@ -101,7 +101,7 @@ describe('projectCommercialState', () => {
       expect(project(...order)).toMatchObject({
         intent: 'unknown',
         resolution: 'unanswered',
-        contactRestriction: 'no_calls',
+        contactRestrictions: ['no_calls'],
       });
     }
 
@@ -115,12 +115,37 @@ describe('projectCommercialState', () => {
     const callMe = observed('record_contact_preference', 'call_me', '10:00');
     const cleared = decided('set_contact_restriction', 'none', '11:00');
 
-    expect(project(noContact, callMe).contactRestriction).toBe('no_contact');
-    expect(project(noContact, callMe, cleared).contactRestriction).toBe('none');
+    expect(project(noContact, callMe).contactRestrictions).toEqual(['no_contact']);
+    expect(project(noContact, callMe, cleared).contactRestrictions).toEqual([]);
     expect(
       project(cleared, noContact, observed('record_contact_preference', 'sms_only', '12:00'))
-        .contactRestriction,
-    ).toBe('sms_only');
+        .contactRestrictions,
+    ).toEqual(['sms_only']);
+  });
+
+  it('adds restrictions up, and lifts one without the others', () => {
+    const noCalls = {
+      ...observed('record_contact_preference', 'no_calls', '09:00'),
+      id: 'no-calls',
+    };
+    const noAutomated = decided('set_contact_restriction', 'no_automated', '10:00');
+    const smsOnly = observed('record_contact_preference', 'sms_only', '11:00');
+
+    for (const order of permutations([noCalls, noAutomated, smsOnly])) {
+      expect(project(...order).contactRestrictions).toEqual([
+        'no_calls',
+        'sms_only',
+        'no_automated',
+      ]);
+    }
+
+    expect(
+      project(
+        noCalls,
+        noAutomated,
+        decided('retract', null, '12:00', { supersedesId: 'no-calls' }),
+      ).contactRestrictions,
+    ).toEqual(['no_automated']);
   });
 
   it('drops what was superseded, and what it superseded stays dropped', () => {

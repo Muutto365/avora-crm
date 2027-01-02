@@ -21,8 +21,14 @@ export const COMMERCIAL_RESOLUTIONS = [
 
 export type CommercialResolution = (typeof COMMERCIAL_RESOLUTIONS)[number];
 
-// From the loosest to the strictest.
-export const CONTACT_RESTRICTIONS = ['none', 'no_calls', 'sms_only', 'no_contact'] as const;
+// From the loosest to the strictest. More than one can hold at once.
+// no_automated leaves a person free to call or write.
+export const CONTACT_RESTRICTIONS = [
+  'no_calls',
+  'sms_only',
+  'no_automated',
+  'no_contact',
+] as const;
 
 export type ContactRestriction = (typeof CONTACT_RESTRICTIONS)[number];
 
@@ -100,7 +106,9 @@ export type DecisionInputs = {
   resolution_until: string | null;
   resolution_until_reason: UntilReason | null;
   ownership: Ownership;
-  contact_restriction: ContactRestriction;
+  // The strictest of those that hold, for a reader that wants one.
+  contact_restriction: ContactRestriction | 'none';
+  contact_restrictions: ContactRestriction[];
   // null: there is no contact record to ask, or it has no such field.
   do_not_contact: boolean | null;
   promise_ref: string | null;
