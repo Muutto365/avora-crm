@@ -1,0 +1,167 @@
+import {
+  asRecorded,
+  decided,
+  observed,
+  SOURCE,
+} from 'src/engine/avora/commercial-state/__tests__/commercial-state-fixtures-for-spec';
+import {
+  evidenceRefs,
+  projectCommercialState,
+} from 'src/engine/avora/commercial-state/commercial-state-projection.util';
+import { type CommercialChange } from 'src/engine/avora/commercial-state/commercial-state.types';
+
+const project = (...changes: (CommercialChange & { id?: string })[]) =>
+  projectCommercialState(asRecorded(changes));
+
+const permutations = <TItem>(items: readonly TItem[]): TItem[][] =>
+  items.length < 2
+    ? [[...items]]
+    : items.flatMap((item, index) =>
+        permutations(items.filter((_, other) => other !== index)).map((rest) => [item, ...rest]),
+      );
+
+describe('projectCommercialState', () => {
+  it('knows nothing of a customer who has said nothing', () => {
+    expect(project()).toEqual({
+      intent: 'unknown',
+      resolution: 'unanswered',
+      resolutionUntil: null,
+      resolutionUntilReason: null,
+      contactRestriction: 'none',
+      promiseTaskRef: null,
+    });
+  });
+
+  it('takes what the customer said last, in whatever order it arrives', () => {
+    const history = [
+      observed('record_intent', 'interested', '09:00'),
+      observed('record_outcome', 'awaiting_customer', '09:00'),
+      observed('record_outcome', 'resolved_no_reminder', '10:00', {
+        until: '2027-02-01',
+        untilReason: 'keys',
+      }),
+      observed('record_contact_preference', 'sms_only', '10:00'),
+      observed('record_intent', 'comparing', '11:00'),
+    ];
+
+    for (const order of permutations(history)) {
+      expect(project(...order)).toEqual({
+        intent: 'comparing',
+        resolution: 'resolved_no_reminder',
+        resolutionUntil: '2027-02-01',
+        resolutionUntilReason: 'keys',
+        contactRestriction: 'sms_only',
+        promiseTaskRef: null,
+      });
+    }
+  });
+
+  it('believes neither of two things said at the same moment', () => {
+    const changes = [
+      observed('record_intent', 'interested', '09:00'),
+      observed('record_intent', 'not_interested', '09:00'),
+      observed('record_outcome', 'declined', '09:00'),
+      observed('record_outcome', 'awaiting_customer', '09:00'),
+    ];
+
+    for (const order of permutations(changes)) {
+      expect(project(...order)).toMatchObject({ intent: 'unknown', resolution: 'awaiting_us' });
+    }
+  });
+
+  it('keeps a person’s decision against an older observation that arrives later', () => {
+    expect(
+      project(
+        decided('set_resolution', 'awaiting_us', '12:00'),
+        decided('set_intent', 'interested', '12:00'),
+        observed('record_outcome', 'declined', '11:00'),
+        observed('record_intent', 'not_interested', '12:00'),
+      ),
+    ).toMatchObject({ resolution: 'awaiting_us', intent: 'interested' });
+  });
+
+  it('lets the customer change their mind after a person’s decision', () => {
+    expect(
+      project(
+        decided('set_resolution', 'declined', '12:00'),
+        observed('record_outcome', 'awaiting_us', '13:00'),
+      ).resolution,
+    ).toBe('awaiting_us');
+  });
+
+  it('starts over when the lead is opened again, but not what was asked about contact', () => {
+    const reopened = decided('reopen', null, '12:00', { actor: 'system:booking/funnel' });
+    const before = [
+      observed('record_outcome', 'declined', '11:00'),
+      observed('record_intent', 'not_interested', '11:00'),
+      observed('record_contact_preference', 'no_calls', '11:00'),
+    ];
+
+    for (const order of permutations([...before, reopened])) {
+      expect(project(...order)).toMatchObject({
+        intent: 'unknown',
+        resolution: 'unanswered',
+        contactRestriction: 'no_calls',
+      });
+    }
+
+    expect(
+      project(reopened, observed('record_outcome', 'awaiting_us', '13:00')).resolution,
+    ).toBe('awaiting_us');
+  });
+
+  it('lets observations tighten the contact restriction, and only a person loosen it', () => {
+    const noContact = observed('record_contact_preference', 'no_contact', '09:00');
+    const callMe = observed('record_contact_preference', 'call_me', '10:00');
+    const cleared = decided('set_contact_restriction', 'none', '11:00');
+
+    expect(project(noContact, callMe).contactRestriction).toBe('no_contact');
+    expect(project(noContact, callMe, cleared).contactRestriction).toBe('none');
+    expect(
+      project(cleared, noContact, observed('record_contact_preference', 'sms_only', '12:00'))
+        .contactRestriction,
+    ).toBe('sms_only');
+  });
+
+  it('drops what was superseded, and what it superseded stays dropped', () => {
+    const wrong = { ...observed('record_outcome', 'declined', '09:00'), id: 'wrong' };
+    const retracted = { ...decided('retract', null, '10:00', { supersedesId: 'wrong' }), id: 'r' };
+
+    expect(project(wrong).resolution).toBe('declined');
+    expect(project(wrong, retracted).resolution).toBe('unanswered');
+    expect(
+      project(
+        wrong,
+        {
+          ...observed('record_outcome', 'awaiting_us', '09:00', { supersedesId: 'wrong' }),
+          id: 'second',
+        },
+        decided('retract', null, '10:00', { supersedesId: 'second' }),
+      ).resolution,
+    ).toBe('unanswered');
+  });
+
+  it('holds the newest promise, until it is taken away', () => {
+    const taskRef = 'kajo:1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d:task/TEH-12';
+    const promise = decided('set_promise', null, '09:00', { taskRef });
+
+    expect(project(promise).promiseTaskRef).toBe(taskRef);
+    expect(project(decided('set_promise', null, '10:00'), promise).promiseTaskRef).toBeNull();
+  });
+
+  it('names where the observations that count were made, once each', () => {
+    const sourceRef = SOURCE;
+
+    expect(
+      evidenceRefs(
+        asRecorded([
+          observed('record_intent', 'interested', '09:00', { sourceRef }),
+          observed('record_objection', 'price', '09:00', { sourceRef }),
+          observed('record_competitor', null, '10:00'),
+          { ...observed('record_outcome', 'declined', '11:00'), id: 'wrong' },
+          decided('retract', null, '12:00', { supersedesId: 'wrong' }),
+        ]),
+      ),
+    ).toEqual([observed('record_competitor', null, '10:00').sourceRef, sourceRef]);
+  });
+});

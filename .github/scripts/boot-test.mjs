@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 
+import { commercialStateChecks } from './commercial-state-test.mjs';
 import { assertServerBinding, orgToken, staffToken, startKeyServer, TENANT_A, TENANT_B, TENANT_STAFF } from './test-issuer.mjs';
 
 const BASE_URL = process.env.BASE_URL ?? 'http://localhost:3000';
@@ -142,6 +143,7 @@ const main = async () => {
     await suspensionChecks({ tenantId: racedTenant, workspaceId: settled.json?.workspace_id });
     await salesFieldsChecks();
     await bookingPipelineChecks();
+    await commercialStateChecks({ check, defaultUrl: BASE_URL });
   } finally {
     keyServer.close();
   }

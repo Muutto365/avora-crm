@@ -24,6 +24,7 @@ import { ApplicationService } from 'src/engine/core-modules/application/applicat
 import { ApplicationUninstallService } from 'src/engine/core-modules/application/application-manifest/services/application-uninstall.service';
 import { PreInstalledAppsService } from 'src/engine/core-modules/application/pre-installed-apps/pre-installed-apps.service';
 import { type AuthContextUser } from 'src/engine/core-modules/auth/types/auth-context.type';
+import { AvoraOpportunityCommercialStateEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-state.entity';
 import { BillingSubscriptionService } from 'src/engine/avora/removed-features/billing.placeholder';
 import { BillingService } from 'src/engine/avora/removed-features/billing.placeholder';
 import { DnsManagerService } from 'src/engine/avora/removed-features/dns-manager.placeholder';
@@ -663,6 +664,11 @@ export class WorkspaceService {
             );
             this.logger.log(`workspace ${workspace.id} custom domain deleted`);
           }
+
+          // This distribution: no foreign key clears what engine/avora holds.
+          await this.coreDataSource
+            .getRepository(AvoraOpportunityCommercialStateEntity)
+            .delete({ workspaceId: workspace.id });
 
           await this.workspaceRepository.delete(workspace.id);
           await this.coreEntityCacheService.invalidate(
