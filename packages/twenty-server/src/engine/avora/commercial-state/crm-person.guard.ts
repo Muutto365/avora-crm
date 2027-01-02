@@ -80,7 +80,7 @@ export class CrmPersonGuard implements CanActivate {
     } catch (error) {
       const status = error instanceof AuthException ? getAuthExceptionRestStatus(error) : 500;
 
-      this.logger.warn(`Call refused: ${error instanceof Error ? `${error.name}: ${error.message}` : 'error'}`);
+      this.logger.warn(`Call refused: ${error instanceof Error ? error.name : 'error'}`);
 
       if (status === 403) {
         throw new ForbiddenException();

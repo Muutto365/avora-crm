@@ -212,7 +212,8 @@ export const commercialStateChecks = async ({ check, defaultUrl }) => {
       marked,
     );
 
-    // Signed in once before, so that the race is for the claim.
+    // Signed in once before, one by one: a first sign-in holds a database
+    // connection while it waits for more, and a dozen at once starve the pool.
     for (const sub of people) {
       await onState('commercial-history', { method: 'GET', token: as(sub) });
     }
@@ -225,7 +226,6 @@ export const commercialStateChecks = async ({ check, defaultUrl }) => {
         losers.every(({ status, json }) => status === 409 && json.holder?.subject === winners[0]),
       claims.map(({ status, json }) => [status, json.message, json.holder?.subject?.slice(0, 8)]),
     );
-    if (claims.some(({ status }) => ![200, 409].includes(status))) console.log(log());
     const claimed = await read();
     check(
       'commercial state: the claim is one version',
@@ -283,14 +283,6 @@ export const commercialStateChecks = async ({ check, defaultUrl }) => {
         answers.map(({ status, json }) => [status, json.message]),
       );
     }
-
-    // DIAGNOSTIC, to be removed.
-    const newcomers = Array.from({ length: CLAIMERS }, () => randomUUID());
-    const seen = await Promise.all(
-      newcomers.map((sub) => onState('commercial-history', { method: 'GET', token: as(sub) })),
-    );
-    console.log('newcomers', JSON.stringify(seen.map(({ status, json }) => [status, json.message])));
-    console.log(log());
 
     // Erased through the server that has it off: nothing may outlive it.
     await record(`/rest/opportunities/${id}`, { method: 'DELETE' });
