@@ -513,6 +513,8 @@ export const NOTE_TITLE_FOR_LEAD_EVENT: Record<LeadEventName, string> = {
 
 // What staff wrote when they closed a lead, on a note of its own.
 export const CLOSING_NOTE_TITLE = 'Closing note';
+// The booking that won a move ended, and the move is open again.
+export const MOVE_REOPENED_NOTE_TITLE = 'Move open again';
 
 // A business request needs a person to contact the business and arrange the
 // inspection: a stage the pipeline already uses for work waiting on a call.

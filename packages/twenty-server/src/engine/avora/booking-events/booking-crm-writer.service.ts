@@ -17,6 +17,7 @@ import {
   LEAD_CLOSED_STAGE,
   LEAD_OPEN_STAGE,
   LEAD_QUOTE_SAVED_STAGE,
+  MOVE_REOPENED_NOTE_TITLE,
   type LeadEvent,
   type LeadOutcome,
   NOTE_TITLE_FOR_EVENT,
@@ -36,8 +37,10 @@ import {
 } from 'src/engine/avora/booking-events/booking-event.util';
 import {
   newestStageMarker,
+  parseStageBeforeWinning,
   parseStageMarker,
   stageBeforeClosingLine,
+  stageBeforeWinningLine,
   type StageMarker,
   stageNotAvailableLine,
   stageSetLine,
@@ -261,7 +264,7 @@ export const noteBody = (
 };
 
 const MOVE_OPEN_LINE =
-  'Another lead or booking of this move is open: the stage was not changed.';
+  'Another lead or booking of this move is open: it is not closed.';
 
 // A line of a note written above, by its label.
 const noteLine = (markdown: string, label: string): string | undefined =>
@@ -270,10 +273,19 @@ const noteLine = (markdown: string, label: string): string | undefined =>
     .find((line) => line.startsWith(`${label}: `))
     ?.slice(label.length + 2);
 
+const BOOKING_NOTE_TITLES: ReadonlySet<string> = new Set(Object.values(NOTE_TITLE_FOR_EVENT));
 const EVENT_NOTE_TITLES: ReadonlySet<string> = new Set([
-  ...Object.values(NOTE_TITLE_FOR_EVENT),
+  ...BOOKING_NOTE_TITLES,
+  MOVE_REOPENED_NOTE_TITLE,
   ...Object.values(NOTE_TITLE_FOR_LEAD_EVENT),
 ]);
+
+const ENDED_STATUSES: ReadonlySet<string> = new Set(ENDING_EVENTS);
+
+// Stages a move can go on from. Not the review: it was of the booking that
+// ended, and there is nothing left to review.
+const isOpenStage = (stage: string): boolean =>
+  ![WON_STAGE, LEAD_CLOSED_STAGE, BOOKING_REVIEW_STAGE].includes(stage);
 
 // A business request's own facts, for its note and its task: who to contact
 // and what they asked for. Values go through noteValue like every other.
@@ -710,16 +722,21 @@ export class BookingCrmWriterService {
       ? stageForStatus(view.status)
       : undefined;
     const isMoveOpen = event.isOpportunityOpen === true;
+    const hasEnded = ENDED_STATUSES.has(view.status ?? '');
+    // Of a move, an older event of a booking that has ended decides nothing:
+    // only the event of its end says whether the move lives on.
+    const isLeftToItsEnd =
+      isDefined(event.opportunityLead) && hasEnded && !ENDING_EVENTS.has(event.name);
     // One note per event: a redelivered event finds its note already there.
     const noteId = stableId(`${event.booking.reference}#${event.id}`);
 
-    return this.writeOpportunity({
+    const result = await this.writeOpportunity({
       opportunityId,
       module: event.booking.module,
       view,
       ...(partner === undefined ? {} : partnerWrite(partner)),
-      stage: isMoveOpen ? undefined : derivedStage,
-      stageWhenNew: derivedStage,
+      stage: isMoveOpen || isLeftToItsEnd ? undefined : derivedStage,
+      stageWhenNew: hasEnded && (isMoveOpen || isLeftToItsEnd) ? LEAD_OPEN_STAGE : derivedStage,
       // Another booking of the move won it, and this one does not end it.
       ...(isDefined(event.opportunityLead) && !ENDING_EVENTS.has(event.name)
         ? {
@@ -738,6 +755,109 @@ export class BookingCrmWriterService {
           ...(partner === null && isDefined(view.customer) ? [PARTNER_NOT_FOUND_LINE] : []),
         ].join('\n'),
     });
+
+    return isMoveOpen && hasEnded && (await this.reopenUnbookedMove(opportunityId, event, noteId))
+      ? { ...result, stageApplied: true }
+      : result;
+  }
+
+  // A move whose only booking ended is not won, though a lead of it is open.
+  // After the event's own note: of two bookings that end at once, the later
+  // one to ask then sees that both have.
+  private async reopenUnbookedMove(
+    opportunityId: string,
+    event: BookingEvent,
+    eventNoteId: string,
+  ): Promise<boolean> {
+    const noteId = stableId(`${eventNoteId}#reopened`);
+    const opportunity = await this.findOpportunity(opportunityId);
+
+    if (
+      opportunity?.stage !== WON_STAGE ||
+      isDefined(opportunity.deletedAt) ||
+      // Not won by a booking, or won back by a person since.
+      (await this.previousBookingStage(opportunityId))?.stage !== WON_STAGE ||
+      (await this.hasNote(noteId))
+    ) {
+      return false;
+    }
+
+    const notes = await this.eventNotes(opportunityId);
+    const statuses = new Map<string, string | undefined>();
+
+    for (const { title, markdown } of notes) {
+      const booking = noteLine(markdown, 'Booking');
+
+      // The newest note of each has its status of now.
+      if (BOOKING_NOTE_TITLES.has(title) && isDefined(booking) && !statuses.has(booking)) {
+        statuses.set(booking, noteLine(markdown, 'Status')?.replace(/\\(.)/g, '$1'));
+      }
+    }
+
+    statuses.delete(noteValue(event.booking.reference));
+
+    const others = [...statuses.values()].map((status) => stageForStatus(status ?? null));
+
+    if (others.includes(WON_STAGE)) {
+      return false;
+    }
+
+    // Another booking that waits for staff must not be lost from sight.
+    const stage = others.includes(BOOKING_REVIEW_STAGE)
+      ? BOOKING_REVIEW_STAGE
+      : this.stageBeforeWinning(notes);
+
+    return this.tryWithStage(stage, (stageField) =>
+      this.workspaceOrmManager.runInWorkspaceTransaction(async (transactionScope) => {
+        if (isDefined(stageField.stage)) {
+          const { affected } = await transactionScope
+            .getRepository<OpportunityWorkspaceEntity>('opportunity', {
+              shouldBypassPermissionChecks: true,
+            })
+            .update({ id: opportunityId, stage: WON_STAGE }, stageField);
+
+          if (affected === 0) {
+            throw new Error('The opportunity was moved while its booking was being ended');
+          }
+        }
+
+        await this.addNote(
+          {
+            opportunityId,
+            noteId,
+            noteTitle: MOVE_REOPENED_NOTE_TITLE,
+            noteBody: (stageLine) =>
+              ['No booking of this move is left, and it is still open.', stageLine]
+                .filter(isDefined)
+                .join('\n'),
+          },
+          isDefined(stageField.stage)
+            ? stageSetLine(stage)
+            : stageNotAvailableLine(stage, WON_STAGE),
+          {
+            notes: transactionScope.getRepository<NoteWorkspaceEntity>('note', {
+              shouldBypassPermissionChecks: true,
+            }),
+            noteTargets: transactionScope.getRepository<NoteTargetWorkspaceEntity>('noteTarget', {
+              shouldBypassPermissionChecks: true,
+            }),
+          },
+        );
+      }),
+    );
+  }
+
+  // As the note that won it tells, or else the last open one before it.
+  private stageBeforeWinning(notes: { markdown: string }[]): string {
+    for (const { markdown } of notes) {
+      const stage = parseStageBeforeWinning(markdown) ?? parseStageMarker(markdown)?.stage;
+
+      if (isDefined(stage) && isOpenStage(stage)) {
+        return stage;
+      }
+    }
+
+    return LEAD_OPEN_STAGE;
   }
 
   private async writeLeadInWorkspace(
@@ -1317,7 +1437,12 @@ export class BookingCrmWriterService {
       return { stage, line: stageSetLine(stage) };
     }
 
-    return this.bookingStageChange(opportunityId, stage, currentStage);
+    const change = await this.bookingStageChange(opportunityId, stage, currentStage);
+
+    // Of a move only: it can outlive the booking that won it.
+    return isDefined(write.keepsStage) && change.stage === WON_STAGE
+      ? { ...change, line: `${change.line}\n${stageBeforeWinningLine(currentStage)}` }
+      : change;
   }
 
   private async bookingStageChange(
@@ -1777,7 +1902,7 @@ export class BookingCrmWriterService {
   }
 
   private async addNote(
-    write: OpportunityWrite,
+    write: Pick<OpportunityWrite, 'opportunityId' | 'noteId' | 'noteTitle' | 'noteBody'>,
     stageLine: string | undefined,
     repositories: {
       notes: Pick<WorkspaceRepository<NoteWorkspaceEntity>, 'insert'>;

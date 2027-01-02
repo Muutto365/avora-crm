@@ -1742,6 +1742,225 @@ describe('BookingCrmWriterService and a move whose date was changed', () => {
     expect(stage()).toBe('LOST');
   });
 
+  describe('whose booking ended while a lead of it is open', () => {
+    const ENDS = [
+      ['cancelled', 'cancelled'],
+      ['no_show', 'no_show'],
+      ['dropped', 'dropped'],
+    ] as const;
+    const beginMove = () => {
+      const context = begin();
+      const { writer, records } = context;
+
+      return {
+        ...context,
+        mine: (
+          name: BookingEvent['name'],
+          suffix: number,
+          status: BookingView['status'],
+          isOpportunityOpen?: boolean,
+        ) =>
+          writer.write(
+            WORKSPACE_ID,
+            {
+              ...booked(name, suffix),
+              ...(isOpportunityOpen === undefined ? {} : { isOpportunityOpen }),
+            },
+            makeView({ status, lead: CONTINUED }),
+          ),
+        others: (
+          name: BookingEvent['name'],
+          suffix: number,
+          status: BookingView['status'],
+          isOpportunityOpen?: boolean,
+        ) =>
+          writer.write(
+            WORKSPACE_ID,
+            otherBooked(name, suffix, isOpportunityOpen),
+            makeView({ booking: other, status, lead: CONTINUED }),
+          ),
+        setStage: (stage: string) =>
+          records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), stage }),
+      };
+    };
+
+    it.each(ENDS)('goes back to the stage it was won from: %s', async (name, status) => {
+      for (const before of ['PRICE_SEEN', 'QUOTE_SENT', 'NEGOTIATION']) {
+        const { rootEvent, mine, stage, setStage, storedNotes } = beginMove();
+
+        await rootEvent();
+        setStage(before);
+        await mine('created', 12, 'confirmed');
+        expect(stage()).toBe('CUSTOMER');
+        await mine(name, 13, status, true);
+        expect(stage()).toBe(before);
+
+        const notes = storedNotes.size;
+
+        await mine(name, 13, status, true);
+        await mine(name, 14, status, true);
+        await mine('created', 12, status);
+        expect(stage()).toBe(before);
+        // The event told of under another id has a note of its own.
+        expect(storedNotes.size).toBe(notes + 1);
+      }
+    });
+
+    it.each(ENDS)('is open when the end is heard of first: %s', async (name, status) => {
+      for (const isKnown of [true, false]) {
+        const { rootEvent, mine, stage } = beginMove();
+
+        if (isKnown) {
+          await rootEvent();
+        }
+
+        await mine(name, 13, status, true);
+        expect(stage()).toBe('PRICE_SEEN');
+        await mine('created', 12, status);
+        await mine(name, 13, status, true);
+        expect(stage()).toBe('PRICE_SEEN');
+      }
+    });
+
+    it('is open, and then closed or not by the end, when an older event is heard of first', async () => {
+      for (const [isOpen, last] of [
+        [true, 'PRICE_SEEN'],
+        [false, 'LOST'],
+      ] as const) {
+        const { mine, stage } = beginMove();
+
+        await mine('created', 12, 'dropped');
+        expect(stage()).toBe('PRICE_SEEN');
+        await mine('dropped', 13, 'dropped', isOpen);
+        expect(stage()).toBe(last);
+      }
+    });
+
+    it('goes back to the normal open stage when that before is unknown, lost or a review', async () => {
+      const atOnce = beginMove();
+
+      await atOnce.mine('created', 12, 'confirmed');
+      await atOnce.mine('cancelled', 13, 'cancelled', true);
+      expect(atOnce.stage()).toBe('PRICE_SEEN');
+
+      const fromLost = beginMove();
+
+      await fromLost.rootEvent();
+      fromLost.setStage('LOST');
+      await fromLost.mine('created', 12, 'confirmed');
+      await fromLost.mine('cancelled', 13, 'cancelled', true);
+      expect(fromLost.stage()).toBe('PRICE_SEEN');
+
+      const fromReview = beginMove();
+
+      await fromReview.rootEvent();
+      await fromReview.mine('review_requested', 11, 'pending_review');
+      await fromReview.mine('confirmed', 12, 'confirmed');
+      expect(fromReview.stage()).toBe('CUSTOMER');
+      await fromReview.mine('cancelled', 13, 'cancelled', true);
+      expect(fromReview.stage()).toBe('PRICE_SEEN');
+    });
+
+    it('stays won while another booking of it lives, until that ends too', async () => {
+      const { rootEvent, mine, others, stage } = beginMove();
+
+      await rootEvent();
+      await mine('created', 12, 'confirmed');
+      await others('created', 13, 'confirmed');
+      await mine('cancelled', 14, 'cancelled', true);
+      await mine('cancelled', 14, 'cancelled', true);
+      expect(stage()).toBe('CUSTOMER');
+      await others('cancelled', 15, 'cancelled', true);
+      expect(stage()).toBe('PRICE_SEEN');
+      // Repeated, the first end does not win it back.
+      await mine('cancelled', 14, 'cancelled', true);
+      expect(stage()).toBe('PRICE_SEEN');
+    });
+
+    it('is open when its two bookings end at once', async () => {
+      const { rootEvent, mine, others, stage } = beginMove();
+
+      await rootEvent();
+      await mine('created', 12, 'confirmed');
+      await others('created', 13, 'confirmed');
+      // One can find the stage moved under it, and is then delivered again.
+      await Promise.allSettled([
+        mine('cancelled', 14, 'cancelled', true),
+        others('cancelled', 15, 'cancelled', true),
+      ]);
+      expect(stage()).toBe('PRICE_SEEN');
+      await mine('cancelled', 14, 'cancelled', true);
+      await others('cancelled', 15, 'cancelled', true);
+      expect(stage()).toBe('PRICE_SEEN');
+    });
+
+    it('takes no booking for living that ended before its beginning was heard of', async () => {
+      const { rootEvent, mine, others, stage } = beginMove();
+
+      await rootEvent();
+      await mine('created', 12, 'confirmed');
+      await others('cancelled', 14, 'cancelled', true);
+      await others('created', 13, 'cancelled');
+      expect(stage()).toBe('CUSTOMER');
+      await mine('cancelled', 15, 'cancelled', true);
+      expect(stage()).toBe('PRICE_SEEN');
+    });
+
+    it('waits for review when that is all another booking does', async () => {
+      const { rootEvent, mine, others, stage } = beginMove();
+
+      await rootEvent();
+      await mine('created', 12, 'confirmed');
+      await others('review_requested', 13, 'pending_review');
+      await mine('cancelled', 14, 'cancelled', true);
+      expect(stage()).toBe('MANUAL_REVIEW');
+    });
+
+    it('can be won again', async () => {
+      const { rootEvent, mine, others, stage } = beginMove();
+
+      await rootEvent();
+      await mine('created', 12, 'confirmed');
+      await mine('cancelled', 13, 'cancelled', true);
+      await others('created', 14, 'confirmed');
+      expect(stage()).toBe('CUSTOMER');
+      await mine('cancelled', 13, 'cancelled', true);
+      expect(stage()).toBe('CUSTOMER');
+    });
+
+    it('keeps the stage a person set after the win', async () => {
+      for (const chosen of ['NEGOTIATION', 'LOST']) {
+        const { rootEvent, mine, stage, setStage } = beginMove();
+
+        await rootEvent();
+        await mine('created', 12, 'confirmed');
+        setStage(chosen);
+        await mine('cancelled', 13, 'cancelled', true);
+        await mine('cancelled', 13, 'cancelled', true);
+        expect(stage()).toBe(chosen);
+      }
+    });
+
+    it('keeps a win that a person set, with no booking or after it ended', async () => {
+      const { rootEvent, mine, stage, setStage } = beginMove();
+
+      await rootEvent();
+      setStage('CUSTOMER');
+      await mine('cancelled', 13, 'cancelled', true);
+      expect(stage()).toBe('CUSTOMER');
+
+      const later = beginMove();
+
+      await later.rootEvent();
+      await later.mine('created', 12, 'confirmed');
+      await later.mine('cancelled', 13, 'cancelled', true);
+      later.setStage('CUSTOMER');
+      await later.mine('cancelled', 13, 'cancelled', true);
+      await later.mine('cancelled', 14, 'cancelled', true);
+      expect(later.stage()).toBe('CUSTOMER');
+    });
+  });
+
   it('starts open when the first that is heard of it is another lead’s closing', async () => {
     const { writer, stage } = begin();
 

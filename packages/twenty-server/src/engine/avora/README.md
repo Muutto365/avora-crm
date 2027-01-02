@@ -125,8 +125,13 @@ Directories:
     before are not merged: one that a later lead already had stays as it is,
     for people to close.
     - `data.opportunity_open: true` on a closing, or on a booking cancelled,
-      dropped or not shown up for: something else of the move is open, and the
-      stage stays. A note says so.
+      dropped or not shown up for: something else of the move is open, and it is
+      not closed or lost. A note says so. Without another booking that won it
+      a won move is open again: in the stage it was won from, or in
+      `PRICE_SEEN`, or in `MANUAL_REVIEW` while another booking waits for
+      that. A stage that a person set since stays.
+    - An older event of a booking that has ended leaves the stage to the event
+      of its end.
     - A later lead whose first opportunity is in the trash gets its own. When
       people gave the sale up (`LOST`) and the customer goes on with a later
       lead, it is opened again; claims, restrictions and the pause stay.
