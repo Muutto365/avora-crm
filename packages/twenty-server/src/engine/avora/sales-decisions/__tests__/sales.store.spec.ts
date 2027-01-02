@@ -26,11 +26,11 @@ import {
   eraseWorkspace,
   type OpportunityKey,
 } from 'src/engine/avora/commercial-state/commercial-state.store';
+import { drawAssignment } from 'src/engine/avora/sales-decisions/assignment.util';
 import { AvoraSalesAssignmentEntity } from 'src/engine/avora/sales-decisions/avora-sales-assignment.entity';
 import { AvoraSalesDecisionOutcomeEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision-outcome.entity';
 import { AvoraSalesDecisionEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision.entity';
 import { AvoraSalesExperimentEntity } from 'src/engine/avora/sales-decisions/avora-sales-experiment.entity';
-import { drawAssignment } from 'src/engine/avora/sales-decisions/assignment.util';
 import { DISPATCH_POLICY_VERSION } from 'src/engine/avora/sales-decisions/dispatch-policy.util';
 import { type MessageEvent } from 'src/engine/avora/sales-decisions/message-event.util';
 import { SalesMessagesService } from 'src/engine/avora/sales-decisions/sales-messages.service';
