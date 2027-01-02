@@ -83,7 +83,6 @@ export class CommercialStatePersonController {
             recorded_at: change.recordedAt.toISOString(),
             version: Number(change.resultingVersion),
             source_ref: change.sourceRef,
-            source_sha256: change.sourceSha256,
             turn: change.sourceTurn,
             start: change.spanStart,
             end: change.spanEnd,

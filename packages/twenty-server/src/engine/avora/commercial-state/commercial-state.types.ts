@@ -67,7 +67,6 @@ export type CommercialChange = {
   actor: string;
   occurredAt: Date;
   sourceRef: string | null;
-  sourceSha256: string | null;
   sourceTurn: number | null;
   spanStart: number | null;
   spanEnd: number | null;
@@ -77,7 +76,6 @@ export type CommercialChange = {
 
 export const withoutSource = {
   sourceRef: null,
-  sourceSha256: null,
   sourceTurn: null,
   spanStart: null,
   spanEnd: null,

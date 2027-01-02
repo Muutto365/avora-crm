@@ -31,6 +31,9 @@ const TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+
 const REFERENCE_PATTERN =
   /^[a-z][a-z0-9-]*:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):[a-z][a-z0-9_]*\/[A-Za-z0-9._/-]{1,200}$/;
 
+// As every service of the platform names a caller known by its client id.
+export const serviceActor = (client: string): string => `system:keycloak/${client}`;
+
 type JsonRecord = Record<string, unknown>;
 
 const refuse = (field: string): never => {
@@ -129,10 +132,10 @@ const readParameters = (tool: ObservationTool, value: unknown) => {
 };
 
 // A phrase is one observation per tool and revision, whoever sends it again.
+// The reference names a source that never changes, so it needs no hash.
 export const observationKey = (
   identity: readonly [
     sourceRef: string,
-    sourceSha256: string,
     revision: string,
     tool: string,
     start: number,
@@ -195,7 +198,13 @@ export const parseObservations = (
         ? observation.tool
         : refuse('tool');
     const sourceRef = readReference(observation.source_ref, tenantId, 'source_ref');
-    const sourceSha256 = readPattern(observation.source_sha256, SHA256_PATTERN, 'source_sha256');
+
+    // Taken, as the extractor gives it, and dropped: an answer of one word can
+    // be guessed from its hash.
+    if (isDefined(observation.source_sha256)) {
+      readPattern(observation.source_sha256, SHA256_PATTERN, 'source_sha256');
+    }
+
     const spanStart = readOffset(observation.start, 'start');
     const spanEnd = readOffset(observation.end, 'end');
 
@@ -208,7 +217,6 @@ export const parseObservations = (
       change: {
         idempotencyKey: observationKey([
           sourceRef,
-          sourceSha256,
           revision,
           tool,
           spanStart,
@@ -217,10 +225,9 @@ export const parseObservations = (
         kind: tool,
         ...readParameters(tool, observation.params),
         taskRef: null,
-        actor: `system:${client}`,
+        actor: serviceActor(client),
         occurredAt,
         sourceRef,
-        sourceSha256,
         sourceTurn: isDefined(observation.turn) ? readOffset(observation.turn, 'turn') : null,
         spanStart,
         spanEnd,
@@ -250,7 +257,7 @@ export const parsePromise = (
     until: null,
     untilReason: null,
     taskRef: readTaskReference(request.task_ref, tenantId),
-    actor: `system:${client}`,
+    actor: serviceActor(client),
     occurredAt: readOccurredAt(request.occurred_at, now),
     supersedesId: null,
   };

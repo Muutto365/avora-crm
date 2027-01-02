@@ -25,16 +25,15 @@ export const observed = (
   const sourceRef = `kyyhky:${TENANT}:message/${time.replace(':', '-')}`;
 
   return {
-    idempotencyKey: observationKey([sourceRef, SHA256, 'r1', tool, 0, 5]),
+    idempotencyKey: observationKey([sourceRef, 'r1', tool, 0, 5]),
     kind: tool,
     code,
     until: null,
     untilReason: null,
     taskRef: null,
-    actor: 'system:extractor',
+    actor: 'system:keycloak/extractor',
     occurredAt: at(time),
     sourceRef,
-    sourceSha256: SHA256,
     sourceTurn: null,
     spanStart: 0,
     spanEnd: 5,

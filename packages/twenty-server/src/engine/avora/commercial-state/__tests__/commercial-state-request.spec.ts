@@ -52,10 +52,9 @@ describe('parseObservations', () => {
           until: null,
           untilReason: null,
           taskRef: null,
-          actor: 'system:extractor',
+          actor: 'system:keycloak/extractor',
           occurredAt: new Date('2027-01-02T11:00:00Z'),
           sourceRef: SOURCE,
-          sourceSha256: SHA256,
           sourceTurn: 0,
           spanStart: 3,
           spanEnd: 20,
@@ -86,7 +85,19 @@ describe('parseObservations', () => {
     ]);
   });
 
-  it('makes a key of the source, its version, the revision, the tool and the span', () => {
+  it('takes the hash of a source and keeps nothing of it', () => {
+    const [{ change }] = parseObservations(body(), CALLER);
+
+    expect(JSON.stringify(change)).not.toContain(SHA256);
+    expect(parseObservations(body(observation({ source_sha256: undefined })), CALLER)).toEqual(
+      parseObservations(body(), CALLER),
+    );
+    expect(() => parseObservations(body(observation({ source_sha256: 'x' })), CALLER)).toThrow(
+      'source_sha256',
+    );
+  });
+
+  it('makes a key of the source, the revision, the tool and the span', () => {
     const key = (entry: Record<string, unknown>, overrides?: Record<string, unknown>) =>
       parseObservations(body(entry, overrides), CALLER)[0].change?.idempotencyKey;
     const first = key(observation());
@@ -97,14 +108,13 @@ describe('parseObservations', () => {
 
     const others = [
       key(observation({ source_ref: `${SOURCE}0` })),
-      key(observation({ source_sha256: 'b'.repeat(64) })),
       key(observation({ tool: 'record_competitor', params: {} })),
       key(observation({ start: 4 })),
       key(observation({ end: 21 })),
       key(observation(), { revision: 'r2' }),
     ];
 
-    expect(new Set([first, ...others]).size).toBe(7);
+    expect(new Set([first, ...others]).size).toBe(6);
   });
 
   it.each([
@@ -211,7 +221,7 @@ describe('parsePromise', () => {
     expect(parsePromise({ ...request, task_ref: TASK }, CALLER)).toMatchObject({
       kind: 'set_promise',
       taskRef: TASK,
-      actor: 'system:extractor',
+      actor: 'system:keycloak/extractor',
     });
     expect(parsePromise({ ...request, task_ref: null }, CALLER).taskRef).toBeNull();
     expect(() => parsePromise(request, CALLER)).toThrow(InvalidRequestError);

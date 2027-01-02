@@ -107,7 +107,8 @@ Directories:
   (`promise_ref`). Each stands on its own; a lead can be open and resolved.
   Two core tables hold it: the state, and the append-only history it is
   derived from. Neither holds a customer's words: an observation is a code,
-  the reference and hash of its source, and where in it the phrase is.
+  the reference of its source, and where in it the phrase is. A hash sent
+  along is not kept: an answer of one word can be guessed from it.
   - **Off** unless the tenant is in `AVORA_COMMERCIAL_STATE_TENANTS`
     (comma-separated UUIDs; anything else stops boot). Off, every route
     answers 404 `not_enabled`.
@@ -133,7 +134,7 @@ Directories:
     the resolution `awaiting_us`. Observations only tighten the contact
     restriction; loosening it takes a person. A lead opened again clears the
     intent and the resolution, not the restriction or the claim.
-  - **Once:** an observation is known by its source, the source's hash, the
+  - **Once:** an observation is known by its source, the
     extractor's revision, the tool and the span. Sent again it is
     `duplicate`; with another meaning, or for another opportunity,
     `conflict`, and the first stands.

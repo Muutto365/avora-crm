@@ -53,9 +53,6 @@ export class AvoraOpportunityCommercialChangeEntity {
   @Column({ type: 'text', nullable: true })
   sourceRef: string | null;
 
-  @Column({ type: 'text', nullable: true })
-  sourceSha256: string | null;
-
   @Column({ type: 'integer', nullable: true })
   sourceTurn: number | null;
 
