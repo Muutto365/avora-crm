@@ -115,7 +115,7 @@ const setUp = ({
   leadViewResult = { ok: true, view: leadView() },
   leadTypePrefix = 'com.example.booking.lead.',
   messageTypePrefix = 'com.example.messages.message.',
-  areMessagesEnabled = true,
+  isStateEnabled = true,
 }: {
   verification?: ServiceVerificationResult;
   viewResult?: BookingViewResult;
@@ -126,7 +126,7 @@ const setUp = ({
   // null: not configured (undefined would take the default).
   leadTypePrefix?: string | null;
   messageTypePrefix?: string | null;
-  areMessagesEnabled?: boolean;
+  isStateEnabled?: boolean;
 } = {}) => {
   const read = jest.fn().mockResolvedValue(viewResult);
   const readLead = jest.fn().mockResolvedValue(leadViewResult);
@@ -158,8 +158,8 @@ const setUp = ({
     { findOne } as unknown as Repository<WorkspaceEntity>,
     { write, writeLead } as unknown as BookingCrmWriterService,
     settings,
-    { recordReopened } as unknown as CommercialStateService,
-    { isEnabledFor: () => areMessagesEnabled, receive } as unknown as SalesMessagesService,
+    { isEnabledFor: () => isStateEnabled, recordReopened } as unknown as CommercialStateService,
+    { receive } as unknown as SalesMessagesService,
   );
   const response = { status: jest.fn() } as unknown as Response;
 
@@ -196,7 +196,7 @@ describe('BookingEventsController', () => {
 
     it.each([
       ['no type is configured', { messageTypePrefix: null }],
-      ['the tenant is not enabled', { areMessagesEnabled: false }],
+      ['the tenant is not enabled', { isStateEnabled: false }],
     ])('is acknowledged and dropped while %s', async (_, options) => {
       const { controller, response, receive } = setUp(options);
 

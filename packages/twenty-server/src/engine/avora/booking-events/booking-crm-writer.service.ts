@@ -504,6 +504,7 @@ export class BookingCrmWriterService {
   // created), so a lead and its booking stay one record; otherwise its own.
   // The lead comes from the booking view only: the event's data.lead is a
   // cross-check (the controller refuses a mismatch), never the link itself.
+  // Which lead began the move only the event says.
   // A lead opportunity a person trashed is not followed: the booking falls
   // back to its own, rather than disappearing into the trash with it.
   private async opportunityForBooking(
@@ -525,7 +526,9 @@ export class BookingCrmWriterService {
       return bookingOpportunityId;
     }
 
-    const leadOpportunityId = opportunityIdForLead(lead.reference);
+    const leadOpportunityId = opportunityIdForLead(
+      (event.opportunityLead ?? lead).reference,
+    );
     const leadOpportunity = await this.findOpportunity(leadOpportunityId);
 
     return isDefined(leadOpportunity) && isDefined(leadOpportunity.deletedAt)
@@ -561,7 +564,9 @@ export class BookingCrmWriterService {
     event: LeadEvent,
     view: LeadView,
   ): Promise<BookingWriteResult> {
-    let opportunityId = opportunityIdForLead(event.lead.reference);
+    let opportunityId = opportunityIdForLead(
+      (event.opportunityLead ?? event.lead).reference,
+    );
     const converted = parseBookingReference(view.booking);
 
     // A lead whose booking already has an opportunity of its own (the
@@ -615,6 +620,11 @@ export class BookingCrmWriterService {
     const isBusinessRequest = event.name === 'b2b_requested' && view.kind === 'b2b_request';
     const isDecision = event.name === 'closed' || event.name === 'reopened';
     const decision = leadDecision(event, view);
+    // The move was booked from another of its leads: this one being looked at
+    // again does not undo that.
+    const isMoveWon =
+      isDefined(event.opportunityLead) &&
+      (await this.findOpportunity(opportunityId))?.stage === WON_STAGE;
     const result = await this.writeOpportunity({
       opportunityId,
       module: event.lead.module,
@@ -624,7 +634,11 @@ export class BookingCrmWriterService {
         : {}),
       // Whatever the event: the company belongs to the request.
       ...(view.kind === 'b2b_request' ? { company: view.company } : {}),
-      stage: view.status === 'open' && !isDecision ? openLeadStage(event, view) : undefined,
+      stage: isMoveWon
+        ? undefined
+        : view.status === 'open' && !isDecision
+          ? openLeadStage(event, view)
+          : undefined,
       stageWhenNew: newLeadStage(event, view),
       ...(isDefined(decision)
         ? { decision: { kind: decision, openStage: openLeadStage(event, view) } }

@@ -1556,6 +1556,134 @@ describe('BookingCrmWriterService and leads', () => {
   });
 });
 
+describe('BookingCrmWriterService and a move whose date was changed', () => {
+  const CONTINUED_ID = '5e0d2c1b-3a49-4f68-8b7c-6d5e4f3a2b1c';
+  const CONTINUED = `booking:${TENANT}:lead/moving/${CONTINUED_ID}`;
+  const id = (suffix: number) => `0193a5b2-0000-7000-8000-0000000002${suffix}`;
+  const root = leadEvent().lead;
+  const continuedEvent = (name: LeadEvent['name'], suffix: number): LeadEvent => ({
+    ...leadEvent(name, id(suffix)),
+    lead: { ...root, reference: CONTINUED, leadId: CONTINUED_ID },
+    opportunityLead: root,
+  });
+  const continuedView = (overrides: Partial<LeadView> = {}) =>
+    makeLeadView({ lead: CONTINUED, move_date: '2027-04-01', ...overrides });
+  const booked = (name: BookingEvent['name'], suffix: number): BookingEvent => ({
+    ...bookingEvent(name, id(suffix)),
+    opportunityLead: root,
+  });
+
+  const begin = () => {
+    const context = setUp();
+    const { writer, records } = context;
+
+    return {
+      ...context,
+      rootEvent: (suffix = 10) =>
+        writer.writeLead(WORKSPACE_ID, leadEvent('agreement_opened', id(suffix)), makeLeadView()),
+      continued: (
+        name: LeadEvent['name'],
+        suffix: number,
+        overrides: Partial<LeadView> = {},
+        outcome?: LeadEvent['outcome'],
+      ) =>
+        writer.writeLead(
+          WORKSPACE_ID,
+          { ...continuedEvent(name, suffix), ...(outcome ? { outcome } : {}) },
+          continuedView(overrides),
+        ),
+      book: (name: BookingEvent['name'], suffix: number, status: BookingView['status']) =>
+        writer.write(WORKSPACE_ID, booked(name, suffix), makeView({ status, lead: CONTINUED })),
+      // One opportunity, and its stage.
+      stage: () => {
+        expect([...records.keys()]).toEqual([LEAD_OPPORTUNITY_ID]);
+
+        return records.get(LEAD_OPPORTUNITY_ID)?.stage;
+      },
+    };
+  };
+
+  it('keeps one opportunity, whichever lead is heard of first', async () => {
+    for (const order of ['root first', 'continued first']) {
+      const { rootEvent, continued, stage } = begin();
+
+      if (order === 'root first') {
+        await rootEvent();
+      }
+
+      await continued('agreement_opened', 11);
+      await rootEvent();
+      await continued('quote_saved', 12);
+      expect(stage()).toBe('QUOTE_SAVED');
+    }
+  });
+
+  it('closes and opens it again with the continued lead, once', async () => {
+    const { rootEvent, continued, stage, storedNotes } = begin();
+    const close = () => continued('closed', 12, { status: 'closed' }, 'lost');
+
+    await rootEvent();
+    await continued('agreement_opened', 11);
+    await close();
+    expect(stage()).toBe('LOST');
+
+    const notes = storedNotes.size;
+
+    await close();
+    expect(stage()).toBe('LOST');
+    expect(storedNotes.size).toBe(notes);
+
+    await continued('reopened', 13);
+    expect(stage()).toBe('PRICE_SEEN');
+    // Delivered again after it was opened.
+    await close();
+    expect(stage()).toBe('PRICE_SEEN');
+  });
+
+  it.each([
+    ['completed', 'completed', 'CUSTOMER'],
+    ['cancelled', 'cancelled', 'LOST'],
+  ] as const)('follows its booking until it is %s, once', async (name, status, last) => {
+    const { rootEvent, continued, book, stage, storedNotes } = begin();
+
+    await rootEvent();
+    await continued('agreement_opened', 11);
+    await book('created', 12, 'confirmed');
+    expect(stage()).toBe('CUSTOMER');
+    await book(name, 13, status);
+    expect(stage()).toBe(last);
+
+    const notes = storedNotes.size;
+
+    await book('created', 12, status);
+    await book(name, 13, status);
+    expect(stage()).toBe(last);
+    expect(storedNotes.size).toBe(notes);
+  });
+
+  it('stays won when the customer looks at the first agreement again', async () => {
+    const { rootEvent, writer, book, stage } = begin();
+
+    await rootEvent();
+    await book('created', 12, 'confirmed');
+    await writer.writeLead(
+      WORKSPACE_ID,
+      { ...leadEvent('agreement_opened', id(14)), opportunityLead: root },
+      makeLeadView(),
+    );
+    expect(stage()).toBe('CUSTOMER');
+  });
+
+  it('is two opportunities without the first lead named, as before', async () => {
+    const { rootEvent, writer, records } = begin();
+    const { opportunityLead: _, ...plain } = continuedEvent('agreement_opened', 11);
+
+    await rootEvent();
+    await writer.writeLead(WORKSPACE_ID, plain, continuedView());
+    expect(records.size).toBe(2);
+  });
+});
+
 describe('BookingCrmWriterService and business removal requests', () => {
   const B2B_LEAD = `booking:${TENANT}:lead/removal/7c2e9a10-4b3d-4f6e-9a1b-2c3d4e5f6a7b`;
   const B2B_OPPORTUNITY_ID = opportunityIdForLead(B2B_LEAD);

@@ -137,6 +137,9 @@ export type BookingEvent = {
   booking: BookingReference;
   // The lead the booking converted from, when the event names one.
   lead?: LeadReference;
+  // The first lead of the move, where the lead's date was changed since and
+  // the booking service began another: both are one opportunity.
+  opportunityLead?: LeadReference;
   occurredAt: string;
   actor: string;
 };
@@ -149,6 +152,7 @@ export type LeadEvent = {
   id: string;
   name: LeadEventName;
   lead: LeadReference;
+  opportunityLead?: LeadReference;
   // Of a closed lead, when the event gives one this server knows.
   outcome?: LeadOutcome;
   occurredAt: string;
@@ -239,6 +243,20 @@ const readOccurrence = (
     : { occurredAt, actor };
 };
 
+// undefined: none is given. null: it is no lead of this tenant and module.
+const readOpportunityLead = (
+  data: Record<string, unknown>,
+  { tenantId, module }: { tenantId: string; module: BookingModule },
+): LeadReference | null | undefined => {
+  if (!isDefined(data.opportunity_lead)) {
+    return undefined;
+  }
+
+  const lead = parseLeadReference(data.opportunity_lead);
+
+  return lead?.tenantId === tenantId && lead.module === module ? lead : null;
+};
+
 const parseLeadEvent = (
   id: string,
   type: string,
@@ -246,6 +264,7 @@ const parseLeadEvent = (
   subject: unknown,
   tenantid: unknown,
   data: unknown,
+  isMoveJoined: (tenantId: string) => boolean,
 ): ParsedEvent => {
   if (!isLeadEventName(name)) {
     return { kind: 'ignored', reason: 'lead event this server does not act on', type };
@@ -271,6 +290,14 @@ const parseLeadEvent = (
     return { kind: 'invalid', reason: 'data' };
   }
 
+  const opportunityLead = isMoveJoined(lead.tenantId)
+    ? readOpportunityLead(data, lead)
+    : undefined;
+
+  if (opportunityLead === null) {
+    return { kind: 'invalid', reason: 'data' };
+  }
+
   const outcome =
     name === 'closed' && (data.outcome === 'handled' || data.outcome === 'lost')
       ? data.outcome
@@ -278,7 +305,14 @@ const parseLeadEvent = (
 
   return {
     kind: 'lead',
-    event: { id, name, lead, ...(isDefined(outcome) ? { outcome } : {}), ...occurrence },
+    event: {
+      id,
+      name,
+      lead,
+      ...(isDefined(opportunityLead) ? { opportunityLead } : {}),
+      ...(isDefined(outcome) ? { outcome } : {}),
+      ...occurrence,
+    },
   };
 };
 
@@ -289,6 +323,9 @@ export const parseBookingEvent = (
   document: unknown,
   typePrefix: string,
   leadTypePrefix?: string,
+  // Whether the tenant's leads of one move are one opportunity; otherwise the
+  // event is read as if it did not say so.
+  isMoveJoined: (tenantId: string) => boolean = () => false,
 ): ParsedEvent => {
   if (!isRecord(document)) {
     return { kind: 'invalid', reason: 'not a JSON object' };
@@ -313,7 +350,7 @@ export const parseBookingEvent = (
   }
 
   if (isDefined(leadTypePrefix) && type.startsWith(leadTypePrefix)) {
-    return parseLeadEvent(id, type, type.slice(leadTypePrefix.length), subject, tenantid, data);
+    return parseLeadEvent(id, type, type.slice(leadTypePrefix.length), subject, tenantid, data, isMoveJoined);
   }
 
   // Not dropped as other lead events are: the sender takes a delivered closing
@@ -368,9 +405,24 @@ export const parseBookingEvent = (
     }
   }
 
+  const opportunityLead = isMoveJoined(booking.tenantId)
+    ? readOpportunityLead(data, booking)
+    : undefined;
+
+  if (opportunityLead === null) {
+    return { kind: 'invalid', reason: 'data' };
+  }
+
   return {
     kind: 'booking',
-    event: { id, name, booking, ...(lead !== undefined ? { lead } : {}), ...occurrence },
+    event: {
+      id,
+      name,
+      booking,
+      ...(lead !== undefined ? { lead } : {}),
+      ...(isDefined(opportunityLead) ? { opportunityLead } : {}),
+      ...occurrence,
+    },
   };
 };
 

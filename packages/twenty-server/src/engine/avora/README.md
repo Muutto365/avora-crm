@@ -97,6 +97,11 @@ Directories:
     read the booking's view separately, so the later write may carry the
     earlier view. The next status change corrects it.
   - An opportunity a person deleted is left alone, apart from closing notes.
+  - **One move, one opportunity:** a customer who changes the date gets a new
+    lead, and the event then names the first one (`data.opportunity_lead`).
+    All of them write to the first lead's opportunity, for the tenants of
+    `commercial-state/`; for others the field is not read. Opportunities made
+    before are not merged.
   - **Answers:** 200 written, 202 an event it does not act on, 400
     malformed, 401 or 403 the caller, 404 no workspace for the tenant, 413
     too large, 422 final (with a code), 503 try again.

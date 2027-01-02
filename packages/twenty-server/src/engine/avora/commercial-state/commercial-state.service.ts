@@ -101,6 +101,10 @@ export class CommercialStateService {
     return result;
   }
 
+  isEnabledFor(tenantId: string): boolean {
+    return this.settings.isEnabledFor(tenantId);
+  }
+
   async recordOfLead(
     key: OpportunityKey,
     changes: readonly CommercialChange[],
@@ -148,7 +152,7 @@ export class CommercialStateService {
     key: OpportunityKey,
     event: Pick<LeadEvent, 'id' | 'actor' | 'occurredAt'>,
   ): Promise<void> {
-    if (!this.settings.isEnabledFor(tenantId)) {
+    if (!this.isEnabledFor(tenantId)) {
       return;
     }
 

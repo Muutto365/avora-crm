@@ -20,7 +20,6 @@ import { AvoraOpportunityCommercialChangeEntity } from 'src/engine/avora/commerc
 import { AvoraOpportunityCommercialStateEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-state.entity';
 import { type LiveFields } from 'src/engine/avora/commercial-state/commercial-state-snapshot.util';
 import { type CommercialStateService } from 'src/engine/avora/commercial-state/commercial-state.service';
-import { CommercialStateSettings } from 'src/engine/avora/commercial-state/commercial-state.settings';
 import {
   CommercialStateStore,
   type OpportunityKey,
@@ -499,7 +498,6 @@ describeWithDatabase('SalesStore on Postgres', () => {
     beforeEach(() => {
       key = { workspaceId, opportunityId: opportunityIdForLead(LEAD) };
       messages = new SalesMessagesService(
-        new CommercialStateSettings(),
         {
           recordOfLead: (...args: Parameters<CommercialStateStore['record']>) =>
             states.record(...args),
@@ -550,6 +548,32 @@ describeWithDatabase('SalesStore on Postgres', () => {
         contactRestrictions: ['sms_only', 'no_automated'],
         needsPerson: true,
       });
+    });
+
+    // The continued lead's events name the first lead, and so this row.
+    it('hold with the group and the claim through a changed date', async () => {
+      await define();
+
+      const first = await assign(key.opportunityId);
+
+      await messages.receive(workspaceId, message('opted_out'));
+      await states.claim(key, 'person-1');
+      await states.record(key, [
+        {
+          ...observed('record_intent', 'interested', '10:00'),
+          idempotencyKey: 'reopen:1',
+          kind: 'reopen',
+          code: null,
+        },
+      ]);
+
+      expect(await assign(key.opportunityId)).toEqual(first);
+      expect(
+        await database.dataSource.manager.findOneByOrFail(
+          AvoraOpportunityCommercialStateEntity,
+          key,
+        ),
+      ).toMatchObject({ claimedBySubject: 'person-1', contactRestrictions: ['no_automated'] });
     });
 
     it('show when a message we sent arrived', async () => {
