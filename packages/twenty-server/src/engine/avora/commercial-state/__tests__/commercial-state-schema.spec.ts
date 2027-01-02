@@ -76,17 +76,25 @@ describeWithDatabase('commercial state schema', () => {
       intent: 'unknown',
       resolution: 'unanswered',
       resolutionUntil: null,
-      contactRestriction: 'none',
+      contactRestrictions: [],
+      needsPerson: false,
       promiseTaskRef: null,
       claimedBySubject: null,
       claimedAt: null,
     });
   });
 
+  it('holds more than one restriction at once', async () => {
+    await expect(
+      addState({ contactRestrictions: ['no_calls', 'no_automated'] }),
+    ).resolves.toBeDefined();
+  });
+
   it.each([
     ['an unknown intent', { intent: 'maybe' }],
     ['an unknown resolution', { resolution: 'done' }],
-    ['an unknown restriction', { contactRestriction: 'mornings' }],
+    ['an unknown restriction', { contactRestrictions: ['no_calls', 'mornings'] }],
+    ['a restriction that is none', { contactRestrictions: [null] }],
     ['a reason without a date', { resolutionUntilReason: 'keys' }],
     ['a holder without a time', { claimedBySubject: 'subject-1' }],
     ['a time without a holder', { claimedAt: '2027-01-02T10:00:00Z' }],
