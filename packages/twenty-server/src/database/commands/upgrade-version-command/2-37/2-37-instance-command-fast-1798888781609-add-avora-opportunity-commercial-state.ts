@@ -27,7 +27,7 @@ export class AddAvoraOpportunityCommercialStateFastInstanceCommand
         "resolution" text NOT NULL DEFAULT 'unanswered',
         "resolutionUntil" date,
         "resolutionUntilReason" text,
-        "contactRestriction" text NOT NULL DEFAULT 'none',
+        "contactRestrictions" text[] NOT NULL DEFAULT '{}',
         "needsPerson" boolean NOT NULL DEFAULT false,
         "promiseTaskRef" text,
         "claimedBySubject" text,
@@ -51,7 +51,8 @@ export class AddAvoraOpportunityCommercialStateFastInstanceCommand
           )
         ),
         CONSTRAINT "CHK_AVORA_COMMERCIAL_STATE_RESTRICTION" CHECK (
-          "contactRestriction" IN ('none', 'sms_only', 'no_calls', 'no_contact')
+          "contactRestrictions" <@ ARRAY['no_calls', 'sms_only', 'no_automated', 'no_contact']
+          AND array_position("contactRestrictions", NULL) IS NULL
         ),
         CONSTRAINT "CHK_AVORA_COMMERCIAL_STATE_PROMISE" CHECK (
           "promiseTaskRef" IS NULL
