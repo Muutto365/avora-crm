@@ -212,7 +212,7 @@ describe('BookingEventsController', () => {
 
       await expect(
         controller.receive(request(messageEvent(TENANT_B)), response),
-      ).rejects.toThrow(ForbiddenException);
+      ).rejects.toMatchObject({ status: 403 });
       expect(receive).not.toHaveBeenCalled();
     });
 
@@ -220,9 +220,9 @@ describe('BookingEventsController', () => {
       const { controller, response, receive } = setUp();
 
       receive.mockRejectedValue(new Error('down'));
-      await expect(controller.receive(request(messageEvent()), response)).rejects.toThrow(
-        ServiceUnavailableException,
-      );
+      await expect(controller.receive(request(messageEvent()), response)).rejects.toMatchObject({
+        status: 503,
+      });
     });
   });
 

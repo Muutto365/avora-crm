@@ -84,6 +84,7 @@ describe('buildSnapshot', () => {
     ownerId: null,
     isDeleted: false,
     doNotContact: false,
+    isPartnerRequest: false,
   };
   const state = {
     version: '7',
