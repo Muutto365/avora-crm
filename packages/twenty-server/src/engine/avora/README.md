@@ -31,6 +31,14 @@ Directories:
   (issuer and subject, never email). The tenant's workspace must already
   exist; the person's client role decides their role in it on every request,
   and no role grants nothing.
+- `schema/`: this distribution's own tables, as ordered steps that `upgrade`
+  applies before upstream's sequence. Not upstream's instance commands: a
+  release's sequence resumes after the last step a database has attempted, so
+  a step added to a release already applied never runs, and an earlier image
+  refuses a database whose last step it does not know. Each step is recorded
+  once, where no cursor reads it, so a rollback is the earlier image alone. A
+  released step never changes. `schema-upgrade-test.mjs` upgrades a database
+  that an earlier release made.
 - `closed-auth/`: a global guard that refuses upstream's own sign-in and
   account operations and every tokenless endpoint not on its allowlist.
   Its test pins the allowlist and the set of files that mark handlers as

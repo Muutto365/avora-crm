@@ -1,18 +1,14 @@
 import { type QueryRunner } from 'typeorm';
 
-import { RegisteredInstanceCommand } from 'src/engine/core-modules/upgrade/decorators/registered-instance-command.decorator';
 import { type FastInstanceCommand } from 'src/engine/core-modules/upgrade/interfaces/fast-instance-command.interface';
 
-// Added by this distribution (not upstream): which experiment group a sale is
+// Which experiment group a sale is
 // in, and the log of every decision on contacting its customer. Expand-only:
 // four new tables, no existing one is touched, so an older server runs on it.
 //
 // Every row of a sale hangs on its state row and goes with it. As there, no
 // column may hold a customer's words, and the checks hold that line.
-@RegisteredInstanceCommand('2.37.0', 1798891638060)
-export class AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand
-  implements FastInstanceCommand
-{
+export class SalesExperimentsAndDecisionsSchema implements FastInstanceCommand {
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
       `CREATE TABLE IF NOT EXISTS "core"."avoraSalesExperiment" (
@@ -46,10 +42,20 @@ export class AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand
     );
 
     // Groups drawn under one definition and counted under another would spoil
-    // the comparison: what changes is a new version.
+    // the comparison: what changes is a new version. Nor is one deleted, to come
+    // back with other content: only erasing its whole workspace, which names
+    // itself for its own transaction, takes it along.
     await queryRunner.query(
       `CREATE OR REPLACE FUNCTION "core"."avoraSalesExperimentIsFixed"() RETURNS trigger AS $$
       BEGIN
+        IF TG_OP = 'DELETE' THEN
+          IF current_setting('avora.erased_workspace', true)
+              IS DISTINCT FROM OLD."workspaceId"::text THEN
+            RAISE EXCEPTION 'a version of an experiment is fixed: it is not deleted'
+              USING ERRCODE = 'restrict_violation';
+          END IF;
+          RETURN OLD;
+        END IF;
         IF to_jsonb(NEW) - 'enrolling' IS DISTINCT FROM to_jsonb(OLD) - 'enrolling' THEN
           RAISE EXCEPTION 'a version of an experiment is fixed: define a new one'
             USING ERRCODE = 'restrict_violation';
@@ -60,7 +66,7 @@ export class AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand
     );
     await queryRunner.query(
       `CREATE OR REPLACE TRIGGER "TRG_AVORA_SALES_EXPERIMENT_FIXED"
-        BEFORE UPDATE ON "core"."avoraSalesExperiment"
+        BEFORE UPDATE OR DELETE ON "core"."avoraSalesExperiment"
         FOR EACH ROW EXECUTE FUNCTION "core"."avoraSalesExperimentIsFixed"()`,
     );
 
@@ -170,12 +176,17 @@ export class AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand
         ),
         CONSTRAINT "CHK_AVORA_SALES_DECISION_OUTCOME_MESSAGE" CHECK (
           "messageRef" IS NULL
-          OR "messageRef" ~ '^[a-z][a-z0-9-]*:[0-9a-f-]{36}:[a-z][a-z0-9_]*/[A-Za-z0-9._/-]{1,200}$'
+          OR "messageRef" ~ '^[a-z][a-z0-9-]{0,62}:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:message/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
         ),
         CONSTRAINT "CHK_AVORA_SALES_DECISION_OUTCOME_DELIVERED" CHECK (
           "deliveredAt" IS NULL OR "status" = 'sent'
         )
       )`,
+    );
+    await queryRunner.query(
+      `CREATE INDEX IF NOT EXISTS "IDX_AVORA_SALES_DECISION_OUTCOME_MESSAGE"
+        ON "core"."avoraSalesDecisionOutcome" ("messageRef")
+        WHERE "messageRef" IS NOT NULL`,
     );
   }
 
