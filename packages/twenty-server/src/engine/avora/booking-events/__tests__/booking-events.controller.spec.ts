@@ -112,6 +112,7 @@ const setUp = ({
   writerError,
   leadViewResult = { ok: true, view: leadView() },
   leadTypePrefix = 'com.example.booking.lead.',
+  partnerRequestTenants = [],
 }: {
   verification?: ServiceVerificationResult;
   viewResult?: BookingViewResult;
@@ -121,6 +122,7 @@ const setUp = ({
   leadViewResult?: LeadViewResult;
   // null: not configured (undefined would take the default).
   leadTypePrefix?: string | null;
+  partnerRequestTenants?: string[];
 } = {}) => {
   const read = jest.fn().mockResolvedValue(viewResult);
   const readLead = jest.fn().mockResolvedValue(leadViewResult);
@@ -143,6 +145,7 @@ const setUp = ({
     viewClients: { forTenant: jest.fn(() => (hasViewClient ? { read, readLead } : undefined)) },
     typePrefix: 'com.example.booking.booking.',
     leadTypePrefix: leadTypePrefix ?? undefined,
+    takesPartnerRequestsOf: (tenantId: string) => partnerRequestTenants.includes(tenantId),
   } as unknown as BookingEventsSettings;
   const findOne = jest.fn().mockResolvedValue(workspace);
   const controller = new BookingEventsController(
@@ -168,7 +171,7 @@ describe('BookingEventsController', () => {
       where: { tenantId: TENANT_A, activationStatus: 'ACTIVE' },
     });
     expect(read).toHaveBeenCalledWith('moving', BOOKING_ID);
-    expect(write).toHaveBeenCalledWith('workspace-a', expect.anything(), view());
+    expect(write).toHaveBeenCalledWith('workspace-a', expect.anything(), { ...view(), customer: null });
   });
 
   it('answers 401 without a token or for a refused one, 403 for an unlisted service', async () => {
@@ -373,6 +376,82 @@ describe('BookingEventsController and leads', () => {
       });
     },
   );
+
+  describe('of a partner’s request', () => {
+    const customer = `crm:${TENANT_A}:company/5b1f0c7e-2a3d-4e5f-8a9b-0c1d2e3f4a5b`;
+    const partnerEvent = (name: string, data: Record<string, unknown>) => {
+      const body = leadEventBody();
+
+      return {
+        ...body,
+        type: `com.example.booking.lead.${name}`,
+        data: { ...body.data, ...data },
+      };
+    };
+
+    const partnerView = (overrides: Partial<LeadView> = {}): LeadViewResult => ({
+      ok: true,
+      view: { ...leadView(), kind: 'partner_request', customer, ...overrides },
+    });
+
+    it.each([
+      ['its own event', partnerEvent('partner_requested', { customer })],
+      ['an event with its flag', partnerEvent('closed', { outcome: 'lost', partner_request: true })],
+      ['an event that only the view tells it by', partnerEvent('closed', { outcome: 'lost' })],
+    ])('does nothing with %s unless the tenant’s are taken', async (_, body) => {
+      const off = setUp({ leadViewResult: partnerView(), partnerRequestTenants: [TENANT_B] });
+
+      await expect(off.controller.receive(request(body), off.response)).resolves.toEqual({
+        status: 'ignored',
+      });
+      expect(off.response.status).toHaveBeenCalledWith(202);
+      expect(off.writeLead).not.toHaveBeenCalled();
+
+      const on = setUp({
+        leadViewResult: partnerView({ closing: null }),
+        partnerRequestTenants: [TENANT_A],
+      });
+
+      await on.controller.receive(request(body), on.response);
+      expect(on.writeLead).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      [[], null],
+      [[TENANT_A], customer],
+    ])('reads a booking’s customer only where they are taken (%j)', async (tenants, expected) => {
+      const { controller, response, write } = setUp({
+        viewResult: { ok: true, view: { ...view(), customer } },
+        partnerRequestTenants: tenants,
+      });
+
+      await controller.receive(request(event()), response);
+      expect(write.mock.calls[0][2].customer).toBe(expected);
+    });
+
+    it('is tried again while the booking service cannot show it', async () => {
+      const { controller, response, writeLead } = setUp({
+        leadViewResult: { ok: false, retryable: false, code: 'lead_not_found', reason: 'x' },
+        partnerRequestTenants: [TENANT_A],
+      });
+
+      await expect(
+        controller.receive(request(partnerEvent('partner_requested', { customer })), response),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(writeLead).not.toHaveBeenCalled();
+    });
+
+    it('refuses a view that names another customer', async () => {
+      const { controller, response } = setUp({
+        leadViewResult: partnerView({ customer: customer.replace('5b1f', '6b1f') }),
+        partnerRequestTenants: [TENANT_A],
+      });
+
+      await expect(
+        controller.receive(request(partnerEvent('partner_requested', { customer })), response),
+      ).rejects.toMatchObject({ status: 422, message: 'customer_mismatch' });
+    });
+  });
 
   it('tries a closing again while the view of the closed lead does not carry it', async () => {
     const closing = { note: 'x', closed_at: '2026-12-29T10:00:00.000Z', do_not_contact: false };
