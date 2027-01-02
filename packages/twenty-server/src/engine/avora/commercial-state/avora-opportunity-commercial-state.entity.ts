@@ -36,6 +36,9 @@ export class AvoraOpportunityCommercialStateEntity {
   @Column({ type: 'text', array: true, default: '{}' })
   contactRestrictions: ContactRestriction[];
 
+  @Column({ type: 'boolean', default: false })
+  needsPerson: boolean;
+
   @Column({ type: 'text', nullable: true })
   promiseTaskRef: string | null;
 

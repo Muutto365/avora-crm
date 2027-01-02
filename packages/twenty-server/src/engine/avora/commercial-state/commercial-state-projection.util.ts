@@ -32,18 +32,27 @@ export type CommercialProjection = {
   resolutionUntil: string | null;
   resolutionUntilReason: UntilReason | null;
   contactRestrictions: ContactRestriction[];
+  needsPerson: boolean;
   promiseTaskRef: string | null;
 };
 
 const isByPerson = ({ actor }: ProjectableChange): boolean => actor.startsWith('human:');
 
-// At the same moment a person outranks a reopening, and that an observation.
+// At the same moment a person outranks a reopening, that an observation, and
+// that the bare fact that the customer answered: it says what the answer was.
 const authority = (change: ProjectableChange): number => {
   if (isByPerson(change)) {
     return 2;
   }
 
-  return change.kind === 'reopen' ? 1 : 0;
+  switch (change.kind) {
+    case 'reopen':
+      return 1;
+    case 'reply_received':
+      return -1;
+    default:
+      return 0;
+  }
 };
 
 const byTimeThenAuthority = (left: ProjectableChange, right: ProjectableChange): number =>
@@ -101,6 +110,7 @@ const projectResolution = (
     'record_outcome',
     'set_resolution',
     'reopen',
+    'reply_received',
   ]);
   const withoutDate = { resolutionUntil: null, resolutionUntilReason: null };
 
@@ -108,8 +118,9 @@ const projectResolution = (
     return { resolution: 'unanswered', ...withoutDate };
   }
 
-  // A customer who said two things at once is waiting for a person to ask.
-  if (isContradicted) {
+  // A customer who said two things at once is waiting for a person to ask, and
+  // one whose answer nobody has interpreted for somebody to read it.
+  if (isContradicted || newest.kind === 'reply_received') {
     return { resolution: 'awaiting_us', ...withoutDate };
   }
 
@@ -127,9 +138,19 @@ const projectResolution = (
   };
 };
 
+// By what was known, not by when it happened.
+const isSettledBy = (
+  change: ProjectableChange,
+  decision: ProjectableChange | undefined,
+): boolean =>
+  isDefined(decision) && Number(decision.resultingVersion) > Number(change.resultingVersion);
+
 // Each one asked for adds to those that hold, in the order of their list. Only
 // a person lifts any: all of them by deciding "none", or one by taking back
 // the change that set it.
+//
+// An opt-out that arrives late still holds: whoever decided "none" before it
+// came could not have meant it.
 const projectRestrictions = (changes: readonly ProjectableChange[]): ContactRestriction[] => {
   const lifted = changes
     .filter(({ kind, code }) => kind === 'set_contact_restriction' && code === 'none')
@@ -144,7 +165,23 @@ const projectRestrictions = (changes: readonly ProjectableChange[]): ContactRest
       .map(({ code }) => code),
   );
 
+  if (changes.some((change) => change.kind === 'opted_out' && !isSettledBy(change, lifted))) {
+    asked.add('no_automated');
+  }
+
   return CONTACT_RESTRICTIONS.filter((restriction) => asked.has(restriction));
+};
+
+// Until a person who has seen it says how the customer may be contacted.
+const projectNeedsPerson = (changes: readonly ProjectableChange[]): boolean => {
+  const decisions = changes.filter(({ kind }) => kind === 'set_contact_restriction');
+
+  return changes.some(
+    (change) =>
+      change.kind === 'reply_received' &&
+      change.code === 'possible_opt_out' &&
+      !decisions.some((decision) => isSettledBy(change, decision)),
+  );
 };
 
 // The state is derived from the whole history, never stepped from the last
@@ -159,6 +196,7 @@ export const projectCommercialState = (
     intent: projectIntent(active),
     ...projectResolution(active),
     contactRestrictions: projectRestrictions(active),
+    needsPerson: projectNeedsPerson(active),
     promiseTaskRef: newestOf(active, ['set_promise']).newest?.taskRef ?? null,
   };
 };

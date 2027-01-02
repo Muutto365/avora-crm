@@ -301,7 +301,9 @@ export class CommercialStateStore {
     return (
       isDefined(target) &&
       (isObservationTool(target.kind) ||
-        (actor.startsWith('human:') && target.kind.startsWith('set_')))
+        (actor.startsWith('human:') &&
+          (target.kind.startsWith('set_') ||
+            ['reply_received', 'opted_out'].includes(target.kind))))
     );
   }
 

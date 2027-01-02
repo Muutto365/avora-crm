@@ -11,6 +11,7 @@ import { CommercialStateStore } from 'src/engine/avora/commercial-state/commerci
 import { CrmPersonGuard } from 'src/engine/avora/commercial-state/crm-person.guard';
 import { AvoraIdentityBindingEntity } from 'src/engine/avora/identity/avora-identity-binding.entity';
 import { SalesExperimentCommand } from 'src/engine/avora/sales-decisions/sales-experiment.command';
+import { SalesMessagesService } from 'src/engine/avora/sales-decisions/sales-messages.service';
 import { SalesServiceController } from 'src/engine/avora/sales-decisions/sales-service.controller';
 import { SalesSettings } from 'src/engine/avora/sales-decisions/sales.settings';
 import { SalesStore } from 'src/engine/avora/sales-decisions/sales.store';
@@ -35,9 +36,10 @@ import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.ent
     CommercialStateStore,
     CrmPersonGuard,
     SalesExperimentCommand,
+    SalesMessagesService,
     SalesSettings,
     SalesStore,
   ],
-  exports: [CommercialStateService],
+  exports: [CommercialStateService, SalesMessagesService],
 })
 export class AvoraCommercialStateModule {}

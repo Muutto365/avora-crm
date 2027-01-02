@@ -2,7 +2,7 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { InjectDataSource } from '@nestjs/typeorm';
 
 import { isDefined } from 'twenty-shared/utils';
-import { DataSource, type EntityManager, In } from 'typeorm';
+import { DataSource, type EntityManager, In, IsNull } from 'typeorm';
 import { v5 } from 'uuid';
 
 import {
@@ -234,6 +234,26 @@ export class SalesStore {
 
       return 'recorded';
     });
+  }
+
+  // Beside what the sender reported, which it reports as soon as it has sent:
+  // a delivery of a message nobody reported is of no decision here.
+  async recordDelivered(workspaceId: string, messageRef: string, deliveredAt: Date): Promise<void> {
+    const { manager } = this.dataSource;
+
+    for (const outcome of await manager.findBy(AvoraSalesDecisionOutcomeEntity, {
+      messageRef,
+      status: 'sent',
+      deliveredAt: IsNull(),
+    })) {
+      if (await manager.existsBy(AvoraSalesDecisionEntity, { id: outcome.decisionId, workspaceId })) {
+        await manager.update(
+          AvoraSalesDecisionOutcomeEntity,
+          { decisionId: outcome.decisionId },
+          { deliveredAt },
+        );
+      }
+    }
   }
 
   async log({ workspaceId, opportunityId }: OpportunityKey): Promise<{

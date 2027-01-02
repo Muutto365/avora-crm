@@ -45,8 +45,17 @@ import {
   parseEventProducers,
   ServiceTokenVerifier,
 } from 'src/engine/avora/booking-events/service-token.verifier';
-import { CommercialStateService } from 'src/engine/avora/commercial-state/commercial-state.service';
+import {
+  CommercialStateService,
+  OpportunityNotFoundError,
+} from 'src/engine/avora/commercial-state/commercial-state.service';
 import { parseOidcBearerConfig } from 'src/engine/avora/identity/oidc-bearer.config';
+import {
+  type MessageEvent,
+  parseMessageEvent,
+  readMessageEventTypePrefix,
+} from 'src/engine/avora/sales-decisions/message-event.util';
+import { SalesMessagesService } from 'src/engine/avora/sales-decisions/sales-messages.service';
 import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
 import { PublicEndpointGuard } from 'src/engine/guards/public-endpoint.guard';
 
@@ -68,6 +77,8 @@ export class BookingEventsSettings {
   // Optional: without it, lead events are acknowledged and dropped.
   readonly leadTypePrefix: string | undefined =
     readBookingLeadEventTypePrefix(process.env);
+  // Optional: without it, events about messages are acknowledged and dropped.
+  readonly messageTypePrefix: string | undefined = readMessageEventTypePrefix(process.env);
 
   constructor() {
     if (isDefined(this.typePrefix)) {
@@ -157,6 +168,7 @@ export class BookingEventsController {
     private readonly writer: BookingCrmWriterService,
     private readonly settings: BookingEventsSettings,
     private readonly commercialState: CommercialStateService,
+    private readonly salesMessages: SalesMessagesService,
   ) {}
 
   @Post()
@@ -191,11 +203,10 @@ export class BookingEventsController {
       throw new ForbiddenException();
     }
 
-    const parsed = parseBookingEvent(
-      await readEventBody(request),
-      typePrefix,
-      this.settings.leadTypePrefix,
-    );
+    const body = await readEventBody(request);
+    const parsed =
+      parseMessageEvent(body, this.settings.messageTypePrefix) ??
+      parseBookingEvent(body, typePrefix, this.settings.leadTypePrefix);
 
     if (parsed.kind === 'invalid') {
       throw new BadRequestException(`invalid_event: ${parsed.reason}`);
@@ -217,6 +228,10 @@ export class BookingEventsController {
       response.status(202);
 
       return { status: 'ignored' };
+    }
+
+    if (parsed.kind === 'message') {
+      return this.receiveMessage(parsed.event, verification.service.tenantId, response);
     }
 
     const tenantId =
@@ -309,6 +324,10 @@ export class BookingEventsController {
       throw new UnprocessableEntityException('no_view_credentials_for_tenant');
     }
 
+    return { viewClient, workspaceId: await this.workspaceOf(tenantId) };
+  }
+
+  private async workspaceOf(tenantId: string): Promise<string> {
     const workspace = await this.workspaceRepository.findOne({
       where: {
         tenantId,
@@ -320,7 +339,42 @@ export class BookingEventsController {
       throw new NotFoundException('not_provisioned');
     }
 
-    return { viewClient, workspaceId: workspace.id };
+    return workspace.id;
+  }
+
+  private async receiveMessage(
+    event: MessageEvent,
+    callerTenantId: string,
+    response: Response,
+  ) {
+    if (event.tenantId !== callerTenantId) {
+      throw new ForbiddenException('tenant');
+    }
+
+    if (!this.salesMessages.isEnabledFor(event.tenantId)) {
+      response.status(202);
+
+      return { status: 'ignored' };
+    }
+
+    const workspaceId = await this.workspaceOf(event.tenantId);
+
+    try {
+      await this.salesMessages.receive(workspaceId, event);
+    } catch (error) {
+      // Erased while it was written: there is nobody left to keep it for.
+      if (!(error instanceof OpportunityNotFoundError)) {
+        this.logger.error(
+          `Message event ${event.id} not written: ${error instanceof Error ? error.name : 'error'}`,
+        );
+
+        throw new ServiceUnavailableException();
+      }
+    }
+
+    this.logger.log(`Message event ${event.id} (${event.name}) written`);
+
+    return { status: 'written' };
   }
 
   private async receiveLead(

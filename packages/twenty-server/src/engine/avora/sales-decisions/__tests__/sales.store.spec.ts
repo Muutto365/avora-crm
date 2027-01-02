@@ -12,9 +12,15 @@ import {
   observed,
   TENANT,
 } from 'src/engine/avora/commercial-state/__tests__/commercial-state-fixtures-for-spec';
+import {
+  opportunityIdForLead,
+  parseLeadReference,
+} from 'src/engine/avora/booking-events/booking-event.util';
 import { AvoraOpportunityCommercialChangeEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-change.entity';
 import { AvoraOpportunityCommercialStateEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-state.entity';
 import { type LiveFields } from 'src/engine/avora/commercial-state/commercial-state-snapshot.util';
+import { type CommercialStateService } from 'src/engine/avora/commercial-state/commercial-state.service';
+import { CommercialStateSettings } from 'src/engine/avora/commercial-state/commercial-state.settings';
 import {
   CommercialStateStore,
   type OpportunityKey,
@@ -24,6 +30,8 @@ import { AvoraSalesDecisionOutcomeEntity } from 'src/engine/avora/sales-decision
 import { AvoraSalesDecisionEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision.entity';
 import { AvoraSalesExperimentEntity } from 'src/engine/avora/sales-decisions/avora-sales-experiment.entity';
 import { DISPATCH_POLICY_VERSION } from 'src/engine/avora/sales-decisions/dispatch-policy.util';
+import { type MessageEvent } from 'src/engine/avora/sales-decisions/message-event.util';
+import { SalesMessagesService } from 'src/engine/avora/sales-decisions/sales-messages.service';
 import { type DecisionRequest } from 'src/engine/avora/sales-decisions/sales-request.util';
 import { SalesStore } from 'src/engine/avora/sales-decisions/sales.store';
 
@@ -440,5 +448,112 @@ describeWithDatabase('SalesStore on Postgres', () => {
         });
       }
     }, 30_000);
+  });
+
+  describe('the answers to our messages', () => {
+    const LEAD = `booking:${TENANT}:lead/moving/5e0d2c1b-3a49-4f68-8b7c-6d5e4f3a2b1c`;
+    let messages: SalesMessagesService;
+    let key: OpportunityKey;
+    const message = (name: 'received' | 'opted_out', isPossibleOptOut = false): MessageEvent => {
+      const messageId = randomUUID();
+
+      return {
+        id: randomUUID(),
+        tenantId: TENANT,
+        messageId,
+        messageRef: `messages:${TENANT}:message/${messageId}`,
+        occurredAt: new Date(),
+        lead: parseLeadReference(LEAD)!,
+        ...(name === 'received' ? { name, isPossibleOptOut } : { name }),
+      };
+    };
+    const changes = () =>
+      database.dataSource.manager.countBy(AvoraOpportunityCommercialChangeEntity, key);
+
+    beforeEach(() => {
+      key = { workspaceId, opportunityId: opportunityIdForLead(LEAD) };
+      messages = new SalesMessagesService(
+        new CommercialStateSettings(),
+        {
+          recordOfLead: (...args: Parameters<CommercialStateStore['record']>) =>
+            states.record(...args),
+        } as unknown as CommercialStateService,
+        store,
+      );
+    });
+
+    it('stop the email that would have gone to an open lead', async () => {
+      expect(await decide(key)).toMatchObject({ action: 'SEND' });
+      await messages.receive(workspaceId, message('received'));
+      expect(await decide(key)).toMatchObject({ action: 'SUPPRESS', reason: 'resolved' });
+    });
+
+    it('are one change however often they are brought', async () => {
+      const received = message('received');
+
+      await Promise.all(
+        Array.from({ length: CALLS }, () =>
+          messages.receive(workspaceId, { ...received, id: randomUUID() }),
+        ),
+      );
+      expect(await changes()).toBe(1);
+      expect(
+        await database.dataSource.manager.findOneByOrFail(
+          AvoraOpportunityCommercialChangeEntity,
+          key,
+        ),
+      ).toMatchObject({ actor: 'system:crm', sourceRef: received.messageRef });
+    });
+
+    it('stop every automated message when one is an opt-out, or may be', async () => {
+      await messages.receive(workspaceId, message('received', true));
+      expect(await decide(key)).toMatchObject({
+        action: 'SUPPRESS',
+        reason: 'contact_restricted',
+      });
+
+      await messages.receive(workspaceId, message('opted_out'));
+      await states.record(key, [observed('record_contact_preference', 'sms_only', '23:00')]);
+      expect(await decide(key)).toMatchObject({ action: 'SUPPRESS', reason: 'opted_out' });
+      expect(
+        await database.dataSource.manager.findOneByOrFail(
+          AvoraOpportunityCommercialStateEntity,
+          key,
+        ),
+      ).toMatchObject({
+        contactRestrictions: ['sms_only', 'no_automated'],
+        needsPerson: true,
+      });
+    });
+
+    it('show when a message we sent arrived', async () => {
+      const decision = await decide(key);
+
+      await store.recordOutcome(workspaceId, decision.id, {
+        status: 'sent',
+        messageRef: MESSAGE_REF,
+        occurredAt: new Date(),
+      });
+      const delivered: MessageEvent = {
+        id: randomUUID(),
+        tenantId: TENANT,
+        messageId: randomUUID(),
+        messageRef: MESSAGE_REF,
+        occurredAt: new Date(),
+        name: 'delivered',
+      };
+
+      await messages.receive(randomUUID(), delivered);
+      await expect(deliveredAt(decision.id)).resolves.toBeNull();
+      await messages.receive(workspaceId, delivered);
+      await expect(deliveredAt(decision.id)).resolves.toEqual(delivered.occurredAt);
+    });
+
+    const deliveredAt = async (decisionId: string) =>
+      (
+        await database.dataSource.manager.findOneByOrFail(AvoraSalesDecisionOutcomeEntity, {
+          decisionId,
+        })
+      ).deliveredAt;
   });
 });

@@ -8,7 +8,7 @@ import { v5 } from 'uuid';
 
 export class BookingEventConfigError extends Error {}
 
-const TYPE_PREFIX_PATTERN = /^[a-z0-9_-]+(\.[a-z0-9_-]+)*\.$/;
+export const TYPE_PREFIX_PATTERN = /^[a-z0-9_-]+(\.[a-z0-9_-]+)*\.$/;
 
 // The producer's type namespace (for example `com.example.booking.booking.`):
 // an operator setting, required, with no default in code.

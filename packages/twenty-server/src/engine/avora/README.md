@@ -169,6 +169,13 @@ Directories:
     (`messages_in_flight`). The same key gets the same answer. A `SEND` holds
     for two minutes; after that, or after another outcome, the sender asks
     again under a new key.
+  - **Answers to our messages** arrive through `booking-events/`, passed on by
+    the booking service. Off unless `AVORA_MESSAGE_EVENT_TYPE_PREFIX` names
+    their type namespace. An answer matched to one lead waits for us
+    (`awaiting_us`) until something says what it was; one that may be an
+    opt-out needs a person (`needs_person`), who settles it by deciding how
+    the customer may be contacted; an opt-out sets `no_automated`. An answer
+    that could belong to two sales changes neither.
 - `provisioning/`: `PUT /internal/avora/v1/tenants/{tenant_id}`, the only
   way a workspace is created. It is idempotent per tenant, requires an
   `Idempotency-Key`, and is authenticated by a static token read from the

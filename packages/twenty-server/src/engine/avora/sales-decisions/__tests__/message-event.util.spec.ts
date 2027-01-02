@@ -1,0 +1,101 @@
+import {
+  parseMessageEvent,
+  readMessageEventTypePrefix,
+} from 'src/engine/avora/sales-decisions/message-event.util';
+
+const TENANT = '1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
+const OTHER_TENANT = '7a8b9c0d-1e2f-4a3b-9c5d-6e7f8a9b0c1d';
+const MESSAGE_ID = '2e7a1b4f-63c8-4d9a-b2f5-8091a2b3c4d5';
+const LEAD = `booking:${TENANT}:lead/moving/5e0d2c1b-3a49-4f68-8b7c-6d5e4f3a2b1c`;
+const PREFIX = 'com.example.messages.message.';
+
+const event = (name: string, data: Record<string, unknown> = {}, envelope = {}) => ({
+  specversion: '1.0',
+  id: '0194261f-0000-7000-8000-000000000015',
+  source: '/booking',
+  type: `${PREFIX}${name}`,
+  subject: `messages:${TENANT}:message/${MESSAGE_ID}`,
+  // Later than what happened: the event was passed on.
+  time: '2027-01-04T12:00:00Z',
+  tenantid: TENANT,
+  data: {
+    occurred_at: '2027-01-04T09:30:00Z',
+    channel: 'sms',
+    correlation: 'matched',
+    caller_ref: LEAD,
+    forwarded_event_id: '0194261f-0000-7000-8000-000000000004',
+    ...data,
+  },
+  ...envelope,
+});
+
+describe('parseMessageEvent', () => {
+  it('reads an answer, at the time it was given', () => {
+    expect(parseMessageEvent(event('received'), PREFIX)).toMatchObject({
+      kind: 'message',
+      event: {
+        name: 'received',
+        messageId: MESSAGE_ID,
+        occurredAt: new Date('2027-01-04T09:30:00Z'),
+        lead: { reference: LEAD },
+        isPossibleOptOut: false,
+      },
+    });
+    expect(
+      parseMessageEvent(event('received', { possible_opt_out: true }), PREFIX),
+    ).toMatchObject({ event: { isPossibleOptOut: true } });
+    expect(parseMessageEvent(event('opted_out'), PREFIX)).toMatchObject({
+      event: { name: 'opted_out', lead: { reference: LEAD } },
+    });
+    // A delivery is of a message, whoever it was to.
+    expect(parseMessageEvent(event('delivered', { correlation: undefined }), PREFIX)).toMatchObject(
+      { event: { name: 'delivered' } },
+    );
+  });
+
+  it.each([
+    ['ambiguous', { correlation: 'ambiguous', caller_ref: null, candidates: [LEAD, LEAD] }],
+    ['unmatched', { correlation: 'none', caller_ref: null }],
+    ['ambiguous, whatever else it names', { correlation: 'ambiguous' }],
+    ['of something that is no lead', { caller_ref: 'kajo:task/1' }],
+    ['of another channel', { channel: 'email' }],
+    ['of no channel', { channel: undefined }],
+  ])('leaves alone a message that is %s', (_, data) => {
+    expect(parseMessageEvent(event('received', data), PREFIX)).toMatchObject({ kind: 'ignored' });
+    expect(parseMessageEvent(event('opted_out', data), PREFIX)).toMatchObject({ kind: 'ignored' });
+  });
+
+  it('leaves alone what it does not act on', () => {
+    expect(parseMessageEvent(event('sent'), PREFIX)).toMatchObject({ kind: 'ignored' });
+  });
+
+  it.each([
+    ['the id', {}, { id: 'x' }],
+    ['the subject', {}, { subject: 'message/x' }],
+    ['the tenant', {}, { tenantid: OTHER_TENANT }],
+    ['the time', { occurred_at: 'yesterday' }, {}],
+    ['a lead of another tenant', { caller_ref: LEAD.replace(TENANT, OTHER_TENANT) }, {}],
+  ])('refuses one malformed in %s', (_, data, envelope) => {
+    expect(parseMessageEvent(event('received', data, envelope), PREFIX)).toMatchObject({
+      kind: 'invalid',
+    });
+  });
+
+  it('is for another reader while it is not configured, or of another source or type', () => {
+    expect(parseMessageEvent(event('received'), undefined)).toBeUndefined();
+    expect(parseMessageEvent(event('received', {}, { source: '/other' }), PREFIX)).toBeUndefined();
+    expect(
+      parseMessageEvent(event('received', {}, { type: 'com.example.booking.created' }), PREFIX),
+    ).toBeUndefined();
+  });
+});
+
+describe('readMessageEventTypePrefix', () => {
+  it('has no default, and stops a malformed one', () => {
+    expect(readMessageEventTypePrefix({})).toBeUndefined();
+    expect(readMessageEventTypePrefix({ AVORA_MESSAGE_EVENT_TYPE_PREFIX: PREFIX })).toBe(PREFIX);
+    expect(() =>
+      readMessageEventTypePrefix({ AVORA_MESSAGE_EVENT_TYPE_PREFIX: 'Messages' }),
+    ).toThrow();
+  });
+});

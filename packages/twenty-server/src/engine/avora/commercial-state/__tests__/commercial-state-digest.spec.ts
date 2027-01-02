@@ -23,6 +23,7 @@ const INPUTS: DecisionInputs = {
   ownership: { type: 'none', subject: null, claimed_at: null },
   contact_restriction: 'none',
   contact_restrictions: [],
+  needs_person: false,
   do_not_contact: false,
   promise_ref: null,
 };
@@ -42,6 +43,7 @@ const ANOTHER: { [TKey in keyof DecisionInputs]: unknown } = {
   ownership: { type: 'human', subject: 'person-1', claimed_at: '2027-01-02T10:00:00.000Z' },
   contact_restriction: 'sms_only',
   contact_restrictions: ['sms_only'],
+  needs_person: true,
   do_not_contact: null,
   promise_ref: `kajo:${TENANT}:task/TEH-12`,
 };
@@ -92,6 +94,7 @@ describe('buildSnapshot', () => {
     resolutionUntil: null,
     resolutionUntilReason: null,
     contactRestrictions: [],
+    needsPerson: false,
     promiseTaskRef: null,
     claimedBySubject: null,
     claimedAt: null,

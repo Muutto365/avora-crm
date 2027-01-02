@@ -57,7 +57,9 @@ export type ChangeKind =
   | 'retract'
   | 'claim'
   | 'release'
-  | 'reopen';
+  | 'reopen'
+  | 'reply_received'
+  | 'opted_out';
 
 export const isObservationTool = (value: string): value is ObservationTool =>
   (OBSERVATION_TOOLS as readonly string[]).includes(value);
@@ -109,6 +111,8 @@ export type DecisionInputs = {
   // The strictest of those that hold, for a reader that wants one.
   contact_restriction: ContactRestriction | 'none';
   contact_restrictions: ContactRestriction[];
+  // An answer that may be an opt-out, which a person has not settled yet.
+  needs_person: boolean;
   // null: there is no contact record to ask, or it has no such field.
   do_not_contact: boolean | null;
   promise_ref: string | null;
