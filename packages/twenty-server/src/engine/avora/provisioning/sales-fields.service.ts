@@ -15,10 +15,12 @@ import { WorkspaceCacheService } from 'src/engine/workspace-cache/services/works
 
 type SalesField = Pick<
   CreateFieldInput,
-  'name' | 'label' | 'type' | 'icon' | 'isUnique' | 'defaultValue'
+  'name' | 'label' | 'type' | 'icon' | 'isUnique' | 'defaultValue' | 'isUIEditable'
 > & {
   options?: readonly { value: string; label: string; color: string }[];
 };
+
+type WantedFields = Partial<Record<'company' | 'person' | 'opportunity', SalesField[]>>;
 
 const LAST_CONTACTED_AT: SalesField = {
   name: 'lastContactedAt',
@@ -112,6 +114,25 @@ export const SALES_FIELDS: Record<'company' | 'person', SalesField[]> = {
   ],
 };
 
+// Whether the sale is a partner company's request, as the booking service said:
+// its customer is the company, and the person moved is not one. Set by booking's
+// events only, and never taken back.
+export const OPPORTUNITY_PARTNER_REQUEST_FIELD = 'partnerRequest';
+
+// Apart from SALES_FIELDS: only a workspace that gets such requests has it.
+export const PARTNER_REQUEST_FIELDS: WantedFields = {
+  opportunity: [
+    {
+      name: OPPORTUNITY_PARTNER_REQUEST_FIELD,
+      label: 'Partner request',
+      type: FieldMetadataType.BOOLEAN,
+      icon: 'IconBuildingSkyscraper',
+      defaultValue: false,
+      isUIEditable: false,
+    },
+  ],
+};
+
 // Gives a workspace the fields of SALES_FIELDS it lacks. Without them the
 // sales service's write of a logged call fails after its history entry is
 // already in, and a retry repeats the entry.
@@ -127,7 +148,10 @@ export class SalesFieldsService {
   // Idempotent. A field that is there is a person's to rename or hide: only
   // select values it lacks are added, after its own. One of another type
   // holds somebody's data, so it is reported and never changed.
-  async ensureForWorkspace(workspaceId: string): Promise<void> {
+  async ensureForWorkspace(
+    workspaceId: string,
+    wantedFields: WantedFields = SALES_FIELDS,
+  ): Promise<void> {
     const { flatObjectMetadataMaps, flatFieldMetadataMaps } =
       await this.workspaceCacheService.getOrRecompute(workspaceId, [
         'flatObjectMetadataMaps',
@@ -139,7 +163,13 @@ export class SalesFieldsService {
     const missing: Omit<CreateFieldInput, 'workspaceId'>[] = [];
     let extended = 0;
 
-    for (const objectName of ['company', 'person'] as const) {
+    for (const objectName of ['company', 'person', 'opportunity'] as const) {
+      const wanted = wantedFields[objectName];
+
+      if (!isDefined(wanted)) {
+        continue;
+      }
+
       const objectMetadata =
         findFlatEntityByUniversalIdentifier<FlatObjectMetadata>({
           flatEntityMaps: flatObjectMetadataMaps,
@@ -150,7 +180,7 @@ export class SalesFieldsService {
         throw new Error(`Workspace ${workspaceId} has no ${objectName} object`);
       }
 
-      for (const { options, ...field } of SALES_FIELDS[objectName]) {
+      for (const { options, ...field } of wanted) {
         const existing = existingFields.find(
           ({ name, objectMetadataId }) =>
             name === field.name && objectMetadataId === objectMetadata.id,

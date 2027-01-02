@@ -430,6 +430,47 @@ describe('leads', () => {
     expect(parseLeadView(leadBody({ move_date: '2026-02-31' }))).toBeUndefined();
   });
 
+  it('reads a partner’s request without the person moved', () => {
+    const customer = 'crm:1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d:company/5b1f0c7e-2a3d-4e5f-8a9b-0c1d2e3f4a5b';
+    const partner = { kind: 'partner_request', customer, marketing_consent: 'granted' };
+    const view = parseLeadView(leadBody(partner));
+
+    expect(view).toMatchObject({
+      kind: 'partner_request',
+      customer,
+      contact: { name: null, email: null, phone: null },
+      marketing_consent: null,
+      move_date: '2027-03-01',
+    });
+    expect(JSON.stringify(view)).not.toContain('esti');
+    expect(parseLeadView(leadBody({ ...partner, customer: undefined }))).toMatchObject({
+      kind: 'partner_request',
+      customer: null,
+      contact: { email: null },
+    });
+    expect(parseLeadView(leadBody({ ...partner, customer: 'Testi Oy' }))).toBeUndefined();
+    expect(parseLeadView(leadBody({ partner_request: true }))).toMatchObject({
+      kind: 'partner_request',
+      contact: { email: null },
+    });
+    expect(parseLeadView(leadBody({ partner_request: false }))?.contact.email).toBe('testi@example.test');
+    expect(parseLeadView(leadBody({ partner_request: 'yes' }))).toBeUndefined();
+  });
+
+  it('reads whose booking it is, when the customer is a partner', () => {
+    const customer = 'crm:1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d:company/5b1f0c7e-2a3d-4e5f-8a9b-0c1d2e3f4a5b';
+    const bookingBody = (value?: unknown) => ({
+      booking: 'booking:x:booking/moving/1',
+      module: 'moving',
+      contact: { name: 'Testi', email: 'testi@example.test', phone: '1', phone_as_typed: '1' },
+      ...(value === undefined ? {} : { customer: value }),
+    });
+
+    expect(parseBookingView(bookingBody(customer))?.customer).toBe(customer);
+    expect(parseBookingView(bookingBody())?.customer).toBeNull();
+    expect(parseBookingView(bookingBody('Testi Oy'))).toBeUndefined();
+  });
+
   it('reads how a lead was closed, and nothing from a service that does not say', () => {
     const closing = {
       outcome: 'lost',

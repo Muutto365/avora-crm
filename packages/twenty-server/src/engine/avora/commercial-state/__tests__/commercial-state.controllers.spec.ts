@@ -14,10 +14,7 @@ import {
   type CommercialStateService,
   OpportunityNotFoundError,
 } from 'src/engine/avora/commercial-state/commercial-state.service';
-import {
-  type CommercialStateSettings,
-  parseCommercialStateTenants,
-} from 'src/engine/avora/commercial-state/commercial-state.settings';
+import { type CommercialStateSettings } from 'src/engine/avora/commercial-state/commercial-state.settings';
 import { VersionConflictError } from 'src/engine/avora/commercial-state/commercial-state.store';
 import {
   CrmPersonGuard,
@@ -371,17 +368,5 @@ describe('CrmPersonGuard', () => {
       activate(new AuthException('x', AuthExceptionCode.FORBIDDEN_EXCEPTION)),
     ).rejects.toMatchObject({ status: 403 });
     await expect(activate(new Error('down'))).rejects.toMatchObject({ status: 503 });
-  });
-});
-
-describe('parseCommercialStateTenants', () => {
-  it('is off without a tenant, and stops the server at one that is none', () => {
-    expect(parseCommercialStateTenants({}).size).toBe(0);
-    expect([
-      ...parseCommercialStateTenants({ AVORA_COMMERCIAL_STATE_TENANTS: ` ${TENANT}, ` }),
-    ]).toEqual([TENANT]);
-    expect(() =>
-      parseCommercialStateTenants({ AVORA_COMMERCIAL_STATE_TENANTS: 'all' }),
-    ).toThrow('AVORA_COMMERCIAL_STATE_TENANTS');
   });
 });

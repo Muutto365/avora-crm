@@ -2,9 +2,9 @@ import { type QueryRunner } from 'typeorm';
 
 import { type FastInstanceCommand } from 'src/engine/core-modules/upgrade/interfaces/fast-instance-command.interface';
 
-// What is known of a sale beside
-// its record, and the append-only history it is derived from. Expand-only: three
-// new tables, no existing one is touched, so an older server runs on it.
+// What is known of a sale beside its record, and the append-only history it is
+// derived from. Expand-only: three new tables, no existing one is touched, so an
+// older server runs on it.
 //
 // No column may hold a customer's words: codes, references, offsets and dates
 // only, and the checks hold that line. Nor a hash of them: an answer of one
@@ -25,6 +25,7 @@ export class OpportunityCommercialStateSchema implements FastInstanceCommand {
         "resolutionUntilReason" text,
         "contactRestrictions" text[] NOT NULL DEFAULT '{}',
         "needsPerson" boolean NOT NULL DEFAULT false,
+        "replyUnsettled" boolean NOT NULL DEFAULT false,
         "promiseTaskRef" text,
         "claimedBySubject" text,
         "claimedAt" TIMESTAMP WITH TIME ZONE,

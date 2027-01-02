@@ -2,9 +2,9 @@ import { type QueryRunner } from 'typeorm';
 
 import { type FastInstanceCommand } from 'src/engine/core-modules/upgrade/interfaces/fast-instance-command.interface';
 
-// Which experiment group a sale is
-// in, and the log of every decision on contacting its customer. Expand-only:
-// four new tables, no existing one is touched, so an older server runs on it.
+// Which experiment group a sale is in, and the log of every decision on
+// contacting its customer. Expand-only: four new tables, no existing one is
+// touched, so an older server runs on it.
 //
 // Every row of a sale hangs on its state row and goes with it. As there, no
 // column may hold a customer's words, and the checks hold that line.
@@ -44,7 +44,8 @@ export class SalesExperimentsAndDecisionsSchema implements FastInstanceCommand {
     // Groups drawn under one definition and counted under another would spoil
     // the comparison: what changes is a new version. Nor is one deleted, to come
     // back with other content: only erasing its whole workspace, which names
-    // itself for its own transaction, takes it along.
+    // itself for its own transaction, takes it along. Every version is about the
+    // same kind of message: a group is found by the experiment's key.
     await queryRunner.query(
       `CREATE OR REPLACE FUNCTION "core"."avoraSalesExperimentIsFixed"() RETURNS trigger AS $$
       BEGIN
@@ -56,6 +57,17 @@ export class SalesExperimentsAndDecisionsSchema implements FastInstanceCommand {
           END IF;
           RETURN OLD;
         END IF;
+        IF TG_OP = 'INSERT' THEN
+          IF EXISTS (
+            SELECT 1 FROM "core"."avoraSalesExperiment" other
+            WHERE other."workspaceId" = NEW."workspaceId" AND other."key" = NEW."key"
+              AND other."messageKind" <> NEW."messageKind"
+          ) THEN
+            RAISE EXCEPTION 'an experiment is about one kind of message: use another key'
+              USING ERRCODE = 'restrict_violation';
+          END IF;
+          RETURN NEW;
+        END IF;
         IF to_jsonb(NEW) - 'enrolling' IS DISTINCT FROM to_jsonb(OLD) - 'enrolling' THEN
           RAISE EXCEPTION 'a version of an experiment is fixed: define a new one'
             USING ERRCODE = 'restrict_violation';
@@ -66,7 +78,7 @@ export class SalesExperimentsAndDecisionsSchema implements FastInstanceCommand {
     );
     await queryRunner.query(
       `CREATE OR REPLACE TRIGGER "TRG_AVORA_SALES_EXPERIMENT_FIXED"
-        BEFORE UPDATE OR DELETE ON "core"."avoraSalesExperiment"
+        BEFORE INSERT OR UPDATE OR DELETE ON "core"."avoraSalesExperiment"
         FOR EACH ROW EXECUTE FUNCTION "core"."avoraSalesExperimentIsFixed"()`,
     );
 
