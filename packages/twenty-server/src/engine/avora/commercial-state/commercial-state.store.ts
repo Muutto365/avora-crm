@@ -12,6 +12,7 @@ import { AvoraOpportunityCommercialStateEntity } from 'src/engine/avora/commerci
 import { projectCommercialState } from 'src/engine/avora/commercial-state/commercial-state-projection.util';
 import {
   type CommercialChange,
+  CORRECTION_KINDS,
   isObservationTool,
   withoutSource,
 } from 'src/engine/avora/commercial-state/commercial-state.types';
@@ -256,7 +257,7 @@ export class CommercialStateStore {
     return (
       isDefined(target) &&
       (isObservationTool(target.kind) ||
-        (actor.startsWith('human:') && target.kind.startsWith('set_')))
+        (actor.startsWith('human:') && CORRECTION_KINDS.includes(target.kind)))
     );
   }
 
