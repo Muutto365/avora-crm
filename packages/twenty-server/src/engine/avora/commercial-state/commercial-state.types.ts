@@ -60,6 +60,15 @@ export type ChangeKind =
   | 'release'
   | 'reopen';
 
+// What people say in place of an observation, and may take back.
+export const CORRECTION_KINDS: readonly ChangeKind[] = [
+  'set_intent',
+  'set_resolution',
+  'add_contact_restriction',
+  'remove_contact_restriction',
+  'set_promise',
+];
+
 export const isObservationTool = (value: string): value is ObservationTool =>
   (OBSERVATION_TOOLS as readonly string[]).includes(value);
 
