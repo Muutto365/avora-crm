@@ -194,6 +194,175 @@ describe('projectCommercialState', () => {
     }
   });
 
+  describe('an answer nobody has interpreted', () => {
+    const crm = { actor: 'system:crm' };
+    const replied = (time: string, code: string | null = null) =>
+      decided('reply_received', code, time, crm);
+    const optedOut = (time: string) => decided('opted_out', null, time, crm);
+
+    it('pauses automation until a person settles it, whatever is read from it', () => {
+      const answer = replied('10:00');
+      const readings = [
+        [observed('record_outcome', 'awaiting_customer', '11:00')],
+        [observed('record_outcome', 'awaiting_customer', '10:00')],
+        [observed('record_outcome', 'awaiting_customer', '11:00', { until: '2026-12-01' })],
+        [
+          observed('record_intent', 'interested', '10:00'),
+          observed('record_intent', 'not_interested', '10:00'),
+          observed('record_outcome', 'awaiting_customer', '10:00'),
+        ],
+        [decided('reopen', null, '10:05', crm)],
+      ];
+
+      for (const reading of readings) {
+        for (const order of permutations([answer, ...reading])) {
+          expect(project(...order).replyUnsettled).toBe(true);
+        }
+      }
+
+      const strict = { ...observed('record_outcome', 'declined', '10:00'), id: 'strict' };
+      const milder = observed('record_outcome', 'awaiting_customer', '10:00', {
+        supersedesId: 'strict',
+      });
+
+      expect(project(answer, strict, milder).replyUnsettled).toBe(true);
+    });
+
+    it('is settled by what a person says of it afterwards, and by nothing else', () => {
+      const answer = { ...replied('10:00'), id: 'answer' };
+      const settling = [
+        decided('set_resolution', 'awaiting_customer', '11:00'),
+        decided('remove_contact_restriction', 'no_automated', '11:00'),
+        decided('add_contact_restriction', 'no_automated', '11:00'),
+        decided('add_contact_restriction', 'no_contact', '11:00'),
+        decided('retract', null, '11:00', { supersedesId: 'answer' }),
+      ];
+      const other = [
+        decided('set_intent', 'interested', '11:00'),
+        decided('remove_contact_restriction', 'sms_only', '11:00'),
+        decided('add_contact_restriction', 'sms_only', '11:00'),
+        decided('remove_contact_restriction', 'no_contact', '11:00'),
+        decided('set_promise', null, '11:00'),
+        decided('claim', null, '11:00'),
+        decided('release', null, '11:00'),
+      ];
+
+      for (const decision of settling) {
+        expect(project(answer, decision).replyUnsettled).toBe(false);
+        // The next answer is a new one.
+        expect(project(answer, decision, replied('12:00')).replyUnsettled).toBe(true);
+      }
+
+      for (const decision of other) {
+        expect(project(answer, decision).replyUnsettled).toBe(true);
+      }
+
+      // Made before the answer was recorded, though it says a later time.
+      for (const decision of settling.slice(0, 4)) {
+        expect(project(decision, answer).replyUnsettled).toBe(true);
+      }
+    });
+
+    it('is unsettled again when the person takes their word back', () => {
+      const settled = {
+        ...decided('set_resolution', 'awaiting_customer', '11:00'),
+        id: 'settled',
+      };
+
+      expect(
+        project(
+          replied('10:00'),
+          settled,
+          decided('retract', null, '12:00', { supersedesId: 'settled' }),
+        ).replyUnsettled,
+      ).toBe(true);
+    });
+
+    it('shows that it waits for us, until something says what it was', () => {
+      const earlier = observed('record_outcome', 'awaiting_customer', '09:00');
+
+      expect(project(earlier, replied('10:00')).resolution).toBe('awaiting_us');
+
+      for (const order of permutations([
+        replied('10:00'),
+        observed('record_outcome', 'resolved_no_reminder', '10:00'),
+        earlier,
+      ])) {
+        expect(project(...order).resolution).toBe('resolved_no_reminder');
+      }
+    });
+
+    it('changes nothing newer when it arrives late', () => {
+      expect(
+        project(decided('set_resolution', 'declined', '12:00'), replied('10:00')).resolution,
+      ).toBe('declined');
+      expect(project(decided('reopen', null, '12:00'), replied('10:00')).resolution).toBe(
+        'unanswered',
+      );
+    });
+
+    it('needs a person while it may be an opt-out, and not when one has seen it', () => {
+      const possible = replied('10:00', 'possible_opt_out');
+      const settled = decided('remove_contact_restriction', 'no_automated', '11:00');
+
+      expect(project(possible)).toMatchObject({ needsPerson: true, contactRestrictions: [] });
+      expect(project(possible, decided('set_intent', 'interested', '11:00')).needsPerson).toBe(
+        true,
+      );
+      expect(
+        project(possible, decided('remove_contact_restriction', 'no_calls', '11:00')).needsPerson,
+      ).toBe(true);
+      expect(project(possible, settled)).toMatchObject({
+        needsPerson: false,
+        contactRestrictions: [],
+      });
+      expect(
+        project(possible, decided('add_contact_restriction', 'no_automated', '11:00')),
+      ).toMatchObject({ needsPerson: false, contactRestrictions: ['no_automated'] });
+      // Decided before the answer had arrived, whenever it was written.
+      expect(project(settled, possible).needsPerson).toBe(true);
+    });
+
+    it('only needs a person when it may be of another sale', () => {
+      const declined = decided('set_resolution', 'declined', '09:00');
+      const ambiguous = replied('10:00', 'ambiguous');
+
+      expect(project(declined, ambiguous)).toEqual({ ...project(declined), needsPerson: true });
+      expect(
+        project(
+          declined,
+          ambiguous,
+          decided('remove_contact_restriction', 'no_automated', '11:00'),
+        ),
+      ).toEqual(project(declined));
+    });
+
+    it('keeps an opt-out through what the customer says later', () => {
+      const smsOnly = observed('record_contact_preference', 'sms_only', '11:00');
+
+      for (const order of permutations([optedOut('10:00'), smsOnly])) {
+        expect(project(...order).contactRestrictions).toEqual(['sms_only', 'no_automated']);
+      }
+    });
+
+    it('lowers no_contact by no opt-out, and sets it by none', () => {
+      const noContact = observed('record_contact_preference', 'no_contact', '09:00');
+
+      expect(project(optedOut('10:00')).contactRestrictions).toEqual(['no_automated']);
+
+      for (const order of permutations([noContact, optedOut('10:00')])) {
+        expect(project(...order).contactRestrictions).toEqual(['no_automated', 'no_contact']);
+      }
+    });
+
+    it('lets only a person who knew of an opt-out lift it', () => {
+      const cleared = decided('remove_contact_restriction', 'no_automated', '12:00');
+
+      expect(project(optedOut('10:00'), cleared).contactRestrictions).toEqual([]);
+      expect(project(cleared, optedOut('10:00')).contactRestrictions).toEqual(['no_automated']);
+    });
+  });
+
   it('drops what was superseded, and what it superseded stays dropped', () => {
     const wrong = { ...observed('record_outcome', 'declined', '09:00'), id: 'wrong' };
     const retracted = { ...decided('retract', null, '10:00', { supersedesId: 'wrong' }), id: 'r' };

@@ -2,7 +2,7 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { InjectDataSource } from '@nestjs/typeorm';
 
 import { isDefined } from 'twenty-shared/utils';
-import { DataSource, type EntityManager, In } from 'typeorm';
+import { DataSource, type EntityManager, In, IsNull, MoreThan } from 'typeorm';
 import { v5 } from 'uuid';
 
 import {
@@ -33,6 +33,9 @@ import {
 
 const NAMESPACE = '0d9a4f0a-6a63-5c35-8a0e-2f8f5f1b7c42';
 const SEND_VALID_MILLISECONDS = 2 * 60 * 1000;
+// A sender reports as soon as it has sent. What it has not reported by now it
+// will not, and a delivery is not asked for again.
+const REPORT_WAIT_MILLISECONDS = 60 * 60 * 1000;
 const SENDING_ACTIONS = ['SEND', 'SUBSTITUTE'] as const;
 
 const isSending = ({ action }: AvoraSalesDecisionEntity): boolean =>
@@ -248,6 +251,51 @@ export class SalesStore {
 
       return 'recorded';
     });
+  }
+
+  // Beside what the sender reported. false: it may still report this one, and
+  // the delivery has to come again.
+  async recordDelivered(
+    workspaceId: string,
+    { messageRef, deliveredAt, sentFor }: {
+      messageRef: string;
+      deliveredAt: Date;
+      sentFor: string | undefined;
+    },
+  ): Promise<boolean> {
+    const { manager } = this.dataSource;
+    const reported = await manager.findBy(AvoraSalesDecisionOutcomeEntity, { messageRef });
+    const decisions = await manager.findBy(AvoraSalesDecisionEntity, {
+      workspaceId,
+      id: In(reported.map(({ decisionId }) => decisionId)),
+    });
+
+    for (const { id } of decisions) {
+      // A message that arrived was sent, whatever its sender could tell.
+      await manager.update(
+        AvoraSalesDecisionOutcomeEntity,
+        { decisionId: id, status: In(['sent', 'unknown']), deliveredAt: IsNull() },
+        { status: 'sent', deliveredAt },
+      );
+    }
+
+    return (
+      decisions.length > 0 ||
+      !isDefined(sentFor) ||
+      !(await this.awaitsReport(manager, { workspaceId, opportunityId: sentFor }))
+    );
+  }
+
+  private async awaitsReport(manager: EntityManager, key: OpportunityKey): Promise<boolean> {
+    const decisions = await manager.findBy(AvoraSalesDecisionEntity, {
+      ...key,
+      kind: 'scout_sms',
+      action: In([...SENDING_ACTIONS]),
+      decidedAt: MoreThan(new Date(Date.now() - REPORT_WAIT_MILLISECONDS)),
+    });
+    const outcomes = await this.outcomesOf(manager, decisions);
+
+    return decisions.some(({ id }) => !outcomes.has(id));
   }
 
   async log({ workspaceId, opportunityId }: OpportunityKey): Promise<{

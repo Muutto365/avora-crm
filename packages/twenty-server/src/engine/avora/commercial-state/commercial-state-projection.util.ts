@@ -42,13 +42,21 @@ export type CommercialProjection = {
 
 const isByPerson = ({ actor }: ProjectableChange): boolean => actor.startsWith('human:');
 
-// At the same moment a person outranks a reopening, and that an observation.
+// At the same moment a person outranks a reopening, that an observation, and
+// that the bare fact that the customer answered: it says what the answer was.
 const authority = (change: ProjectableChange): number => {
   if (isByPerson(change)) {
     return 2;
   }
 
-  return change.kind === 'reopen' ? 1 : 0;
+  switch (change.kind) {
+    case 'reopen':
+      return 1;
+    case 'reply_received':
+      return -1;
+    default:
+      return 0;
+  }
 };
 
 const byTimeThenAuthority = (left: ProjectableChange, right: ProjectableChange): number =>
@@ -111,10 +119,15 @@ const projectIntent = (changes: readonly ProjectableChange[]): CommercialIntent 
 const projectResolution = (
   changes: readonly ProjectableChange[],
 ): Pick<CommercialProjection, 'resolution' | 'resolutionUntil' | 'resolutionUntilReason'> => {
-  const { newest, isContradicted, sameMoment } = newestOf(changes, [
+  // An answer that may be another sale's says nothing of this one.
+  const ofThisSale = changes.filter(
+    ({ kind, code }) => kind !== 'reply_received' || code !== 'ambiguous',
+  );
+  const { newest, isContradicted, sameMoment } = newestOf(ofThisSale, [
     'record_outcome',
     'set_resolution',
     'reopen',
+    'reply_received',
   ]);
   const withoutDate = { resolutionUntil: null, resolutionUntilReason: null };
 
@@ -122,8 +135,9 @@ const projectResolution = (
     return { resolution: 'unanswered', ...withoutDate };
   }
 
-  // A customer who said two things at once is waiting for a person to ask.
-  if (isContradicted) {
+  // A customer who said two things at once is waiting for a person to ask, and
+  // one whose answer nobody has interpreted for somebody to read it.
+  if (isContradicted || newest.kind === 'reply_received') {
     return { resolution: 'awaiting_us', ...withoutDate };
   }
 
@@ -147,8 +161,8 @@ const RESTRICTION_KINDS: readonly ChangeKind[] = [
   'remove_contact_restriction',
 ];
 
-// Nobody can have meant what was recorded after they decided, whenever it
-// happened.
+// Whoever decided before it was recorded cannot have meant it, whenever it
+// happened: an opt-out or an answer holds also when it arrives late.
 const isKnownTo = (change: ProjectableChange, decision: ProjectableChange): boolean =>
   Number(change.resultingVersion) < Number(decision.resultingVersion);
 
@@ -160,13 +174,53 @@ const projectRestrictions = (changes: readonly ProjectableChange[]): ContactRest
       ({ kind, code }) => RESTRICTION_KINDS.includes(kind) && code === restriction,
     );
     const removals = ofIt.filter(({ kind }) => kind === 'remove_contact_restriction');
+    // An opt-out asks for no_automated, whatever else the customer says.
+    const askedFor =
+      restriction === 'no_automated'
+        ? [...ofIt, ...changes.filter(({ kind }) => kind === 'opted_out')]
+        : ofIt;
 
-    return ofIt.some(
+    return askedFor.some(
       (change) =>
         change.kind !== 'remove_contact_restriction' &&
         !removals.some((removal) => isKnownTo(change, removal)),
     );
   });
+
+// What a person says of automated messages, whether they may go on, or that no
+// contact may. Only people make these changes.
+const decidesAutomation = ({ kind, code }: ProjectableChange): boolean =>
+  (code === 'no_automated' &&
+    (kind === 'add_contact_restriction' || kind === 'remove_contact_restriction')) ||
+  (code === 'no_contact' && kind === 'add_contact_restriction');
+
+const isUnsettled = (
+  answer: ProjectableChange,
+  decisions: readonly ProjectableChange[],
+): boolean =>
+  answer.kind === 'reply_received' && !decisions.some((decision) => isKnownTo(answer, decision));
+
+const projectNeedsPerson = (changes: readonly ProjectableChange[]): boolean => {
+  const decisions = changes.filter(decidesAutomation);
+
+  return changes.some(
+    (change) =>
+      (change.code === 'possible_opt_out' || change.code === 'ambiguous') &&
+      isUnsettled(change, decisions),
+  );
+};
+
+// Nothing that is observed settles an answer, nor the customer opening the
+// offer again, nor a person's word on something else. Taking the answer back
+// removes it before this is asked.
+const projectReplyUnsettled = (changes: readonly ProjectableChange[]): boolean => {
+  const decisions = changes.filter(
+    (change) => change.kind === 'set_resolution' || decidesAutomation(change),
+  );
+
+  // One that may be another sale's only needs a person.
+  return changes.some((change) => change.code !== 'ambiguous' && isUnsettled(change, decisions));
+};
 
 // The state is derived from the whole history, never stepped from the last
 // state: an observation that arrives late takes its place in time and cannot
@@ -180,9 +234,8 @@ export const projectCommercialState = (
     intent: projectIntent(active),
     ...projectResolution(active),
     contactRestrictions: projectRestrictions(active),
-    // No change recorded so far is an answer.
-    needsPerson: false,
-    replyUnsettled: false,
+    needsPerson: projectNeedsPerson(active),
+    replyUnsettled: projectReplyUnsettled(active),
     promiseTaskRef: newestOf(active, ['set_promise']).newest?.taskRef ?? null,
   };
 };

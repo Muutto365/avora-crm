@@ -58,15 +58,20 @@ export type ChangeKind =
   | 'retract'
   | 'claim'
   | 'release'
-  | 'reopen';
+  | 'reopen'
+  | 'reply_received'
+  | 'opted_out';
 
-// What people say in place of an observation, and may take back.
-export const CORRECTION_KINDS: readonly ChangeKind[] = [
+// What a person may take back beside an observation: what people said in its
+// place, and what this server concluded from an answer.
+export const RETRACTABLE_KINDS: readonly ChangeKind[] = [
   'set_intent',
   'set_resolution',
   'add_contact_restriction',
   'remove_contact_restriction',
   'set_promise',
+  'reply_received',
+  'opted_out',
 ];
 
 export const isObservationTool = (value: string): value is ObservationTool =>
@@ -118,7 +123,10 @@ export type DecisionInputs = {
   ownership: Ownership;
   // Every one that holds, or "none" alone: never empty.
   contact_restriction: ContactRestriction[] | ['none'];
+  // An answer that may be an opt-out, or may be another sale's, which a person
+  // has not settled yet.
   needs_person: boolean;
+  // An answer no person has settled yet, whatever has been read from it.
   reply_unsettled: boolean;
   // As the booking service said; a sale it has not told of is none.
   partner_request: boolean;

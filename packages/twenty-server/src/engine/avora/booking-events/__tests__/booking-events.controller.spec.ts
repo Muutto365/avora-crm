@@ -18,6 +18,7 @@ import {
 } from 'src/engine/avora/booking-events/booking-view.client';
 import { type ServiceVerificationResult } from 'src/engine/avora/booking-events/service-token.verifier';
 import { type CommercialStateService } from 'src/engine/avora/commercial-state/commercial-state.service';
+import { type SalesMessagesService } from 'src/engine/avora/sales-decisions/sales-messages.service';
 import { type WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
 
 const TENANT_A = '1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
@@ -113,6 +114,8 @@ const setUp = ({
   writerError,
   leadViewResult = { ok: true, view: leadView() },
   leadTypePrefix = 'com.example.booking.lead.',
+  messageTypePrefix = 'com.example.messages.message.',
+  areMessagesEnabled = true,
   partnerRequestTenants = [],
 }: {
   verification?: ServiceVerificationResult;
@@ -123,6 +126,8 @@ const setUp = ({
   leadViewResult?: LeadViewResult;
   // null: not configured (undefined would take the default).
   leadTypePrefix?: string | null;
+  messageTypePrefix?: string | null;
+  areMessagesEnabled?: boolean;
   partnerRequestTenants?: string[];
 } = {}) => {
   const read = jest.fn().mockResolvedValue(viewResult);
@@ -146,22 +151,100 @@ const setUp = ({
     viewClients: { forTenant: jest.fn(() => (hasViewClient ? { read, readLead } : undefined)) },
     typePrefix: 'com.example.booking.booking.',
     leadTypePrefix: leadTypePrefix ?? undefined,
+    messageTypePrefix: messageTypePrefix ?? undefined,
     takesPartnerRequestsOf: (tenantId: string) => partnerRequestTenants.includes(tenantId),
   } as unknown as BookingEventsSettings;
   const findOne = jest.fn().mockResolvedValue(workspace);
   const recordReopened = jest.fn().mockResolvedValue(undefined);
+  const receive = jest.fn().mockResolvedValue(undefined);
   const controller = new BookingEventsController(
     { findOne } as unknown as Repository<WorkspaceEntity>,
     { write, writeLead } as unknown as BookingCrmWriterService,
     settings,
     { recordReopened } as unknown as CommercialStateService,
+    { isEnabledFor: () => areMessagesEnabled, receive } as unknown as SalesMessagesService,
   );
   const response = { status: jest.fn() } as unknown as Response;
 
-  return { controller, response, read, write, findOne, settings, readLead, recordReopened, writeLead };
+  return { controller, response, read, write, findOne, settings, readLead, receive, recordReopened, writeLead };
 };
 
 describe('BookingEventsController', () => {
+  describe('a message event', () => {
+    const messageEvent = (tenant = TENANT_A) => ({
+      ...event(tenant),
+      type: 'com.example.messages.message.received',
+      subject: `messages:${tenant}:message/${BOOKING_ID}`,
+      data: {
+        occurred_at: '2026-12-15T10:29:58Z',
+        channel: 'sms',
+        correlation: 'matched',
+        caller_ref: leadReference(tenant),
+      },
+    });
+
+    it('is handed on for the caller’s tenant, without reading a view', async () => {
+      const { controller, response, receive, read, readLead } = setUp();
+
+      await expect(controller.receive(request(messageEvent()), response)).resolves.toEqual({
+        status: 'written',
+      });
+      expect(receive).toHaveBeenCalledWith(
+        'workspace-a',
+        expect.objectContaining({ name: 'received', messageId: BOOKING_ID }),
+      );
+      expect(read).not.toHaveBeenCalled();
+      expect(readLead).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['no type is configured', { messageTypePrefix: null }],
+      ['the tenant is not enabled', { areMessagesEnabled: false }],
+    ])('is acknowledged and dropped while %s', async (_, options) => {
+      const { controller, response, receive } = setUp(options);
+
+      await expect(controller.receive(request(messageEvent()), response)).resolves.toEqual({
+        status: 'ignored',
+      });
+      expect(response.status).toHaveBeenCalledWith(202);
+      expect(receive).not.toHaveBeenCalled();
+    });
+
+    it('is refused for another tenant than the caller’s', async () => {
+      const { controller, response, receive } = setUp();
+
+      await expect(
+        controller.receive(request(messageEvent(TENANT_B)), response),
+      ).rejects.toMatchObject({ status: 403 });
+      expect(receive).not.toHaveBeenCalled();
+    });
+
+    it('is reported as lost when it is matched and names no lead', async () => {
+      const { controller, response, receive } = setUp();
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+      const nameless = messageEvent();
+
+      await expect(
+        controller.receive(
+          request({ ...nameless, data: { ...nameless.data, caller_ref: null } }),
+          response,
+        ),
+      ).resolves.toEqual({ status: 'ignored' });
+      expect(receive).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('Event lost'));
+      error.mockRestore();
+    });
+
+    it('is asked for again when it could not be written', async () => {
+      const { controller, response, receive } = setUp();
+
+      receive.mockRejectedValue(new Error('down'));
+      await expect(controller.receive(request(messageEvent()), response)).rejects.toMatchObject({
+        status: 503,
+      });
+    });
+  });
+
   it('writes a booking event of the caller’s tenant', async () => {
     const { controller, response, write, findOne, settings, read } = setUp();
 

@@ -97,6 +97,7 @@ describe('buildSnapshot', () => {
     resolutionUntil: null,
     resolutionUntilReason: null,
     contactRestrictions: [],
+    needsPerson: false,
     promiseTaskRef: null,
     claimedBySubject: null,
     claimedAt: null,
