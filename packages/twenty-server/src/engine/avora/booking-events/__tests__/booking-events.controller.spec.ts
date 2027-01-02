@@ -461,6 +461,19 @@ describe('BookingEventsController and leads', () => {
       expect(write.mock.calls[0][2].customer).toBe(expected);
     });
 
+    it('is dropped while the tenant’s are not taken, also one that cannot be shown', async () => {
+      const { controller, response, readLead, writeLead } = setUp({
+        leadViewResult: { ok: false, retryable: false, code: 'lead_not_found', reason: 'x' },
+      });
+
+      await expect(
+        controller.receive(request(partnerEvent('partner_requested', { customer })), response),
+      ).resolves.toEqual({ status: 'ignored' });
+      expect(response.status).toHaveBeenCalledWith(202);
+      expect(readLead).not.toHaveBeenCalled();
+      expect(writeLead).not.toHaveBeenCalled();
+    });
+
     it('is tried again while the booking service cannot show it', async () => {
       const { controller, response, writeLead } = setUp({
         leadViewResult: { ok: false, retryable: false, code: 'lead_not_found', reason: 'x' },
