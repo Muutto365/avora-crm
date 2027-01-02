@@ -295,6 +295,32 @@ describeWithDatabase('CommercialStateStore on Postgres', () => {
       expect(await stateOf(key)).toMatchObject({ version: 3, resolution: 'awaiting_us' });
     });
 
+    it('takes one of two made at once, and loses nothing of the other', async () => {
+      const key = newKey();
+      const noCalls = decided('add_contact_restriction', 'no_calls', '11:00');
+      const noAutomated = decided('add_contact_restriction', 'no_automated', '11:00');
+
+      await store.record(key, [observed('record_contact_preference', 'sms_only', '09:00')]);
+
+      const results = await allAtOnce(
+        key,
+        [noCalls, noAutomated].map((correction) => () =>
+          store.record(key, [correction], 1).catch((error: unknown) => error),
+        ),
+      );
+      const refused = results.findIndex((result) => result instanceof VersionConflictError);
+
+      expect(results.filter((result) => result instanceof VersionConflictError)).toHaveLength(1);
+      expect(results[refused]).toMatchObject({ version: 2 });
+
+      // Made again by somebody who has seen what the first one did.
+      await store.record(key, [[noCalls, noAutomated][refused]], 2);
+      expect(await stateOf(key)).toMatchObject({
+        version: 3,
+        contactRestrictions: ['no_calls', 'sms_only', 'no_automated'],
+      });
+    });
+
     it('supersedes within its own opportunity only, and never a person by a service', async () => {
       const [key, other] = [newKey(), newKey()];
       const [{ id: elsewhere }] = await store.record(other, [

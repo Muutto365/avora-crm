@@ -269,12 +269,16 @@ const readCorrectedValue = (
   value: unknown,
   tenantId: string,
 ): Pick<CommercialChange, 'kind' | 'code' | 'until' | 'untilReason' | 'taskRef'> => {
-  const set = readRecord(value, 'set', ['axis', 'value', 'until', 'until_reason']);
+  const set = readRecord(value, 'set', ['axis', 'op', 'value', 'until', 'until_reason']);
   const axis = readOneOf(set.axis, CORRECTABLE_AXES, 'set.axis');
   const noDate = { until: null, untilReason: null };
 
   if (axis !== 'resolution' && (isDefined(set.until) || isDefined(set.until_reason))) {
     return refuse('set.until');
+  }
+
+  if (axis !== 'contact_restriction' && isDefined(set.op)) {
+    return refuse('set.op');
   }
 
   switch (axis) {
@@ -294,8 +298,13 @@ const readCorrectedValue = (
       };
     case 'contact_restriction':
       return {
-        kind: 'set_contact_restriction',
-        code: readOneOf(set.value, ['none', ...CONTACT_RESTRICTIONS] as const, 'set.value'),
+        // One by its name, never the list: a list would silently lift what was
+        // added since the person looked.
+        kind:
+          readOneOf(set.op, ['add', 'remove'] as const, 'set.op') === 'add'
+            ? 'add_contact_restriction'
+            : 'remove_contact_restriction',
+        code: readOneOf(set.value, CONTACT_RESTRICTIONS, 'set.value'),
         taskRef: null,
         ...noDate,
       };

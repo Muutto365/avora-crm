@@ -188,7 +188,14 @@ describe('parseCorrection', () => {
 
   it.each([
     [{ axis: 'intent', value: 'undecided' }, { kind: 'set_intent', code: 'undecided' }],
-    [{ axis: 'contact_restriction', value: 'none' }, { kind: 'set_contact_restriction', code: 'none' }],
+    [
+      { axis: 'contact_restriction', op: 'add', value: 'no_calls' },
+      { kind: 'add_contact_restriction', code: 'no_calls' },
+    ],
+    [
+      { axis: 'contact_restriction', op: 'remove', value: 'no_automated' },
+      { kind: 'remove_contact_restriction', code: 'no_automated' },
+    ],
     [{ axis: 'promise', value: TASK }, { kind: 'set_promise', taskRef: TASK }],
     [{ axis: 'promise', value: null }, { kind: 'set_promise', taskRef: null }],
   ])('reads %p', (set, change) => {
@@ -207,6 +214,10 @@ describe('parseCorrection', () => {
     ['no version', { expected_version: undefined, supersedes_id: MESSAGE_ID }],
     ['an axis that is not the person’s to set here', { set: { axis: 'stage', value: 'LOST' } }],
     ['a date on an axis that has none', { set: { axis: 'intent', value: 'undecided', until: '2027-02-01' } }],
+    ['a restriction without what to do with it', { set: { axis: 'contact_restriction', value: 'no_calls' } }],
+    ['the removal of every restriction', { set: { axis: 'contact_restriction', op: 'remove', value: 'none' } }],
+    ['a list of restrictions', { set: { axis: 'contact_restriction', op: 'add', value: ['no_calls'] } }],
+    ['something added to what holds one value', { set: { axis: 'intent', op: 'add', value: 'undecided' } }],
     ['a note', { set: { axis: 'intent', value: 'undecided', note: 'x' } }],
     ['another tenant’s task', { set: { axis: 'promise', value: TASK.replace('1d2c', '2d2c') } }],
   ])('refuses %s', (_, overrides) => {
