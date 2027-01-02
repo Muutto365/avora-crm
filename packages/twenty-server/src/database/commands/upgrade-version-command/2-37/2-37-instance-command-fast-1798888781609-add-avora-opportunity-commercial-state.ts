@@ -7,8 +7,9 @@ import { type FastInstanceCommand } from 'src/engine/core-modules/upgrade/interf
 // its record, and the append-only history it is derived from. Expand-only: two
 // new tables, no existing one is touched, so an older server runs on it.
 //
-// No column may hold a customer's words: codes, references, hashes, offsets
-// and dates only, and the checks hold that line.
+// No column may hold a customer's words: codes, references, offsets and dates
+// only, and the checks hold that line. Nor a hash of them: an answer of one
+// word can be guessed from its hash.
 //
 // No foreign key to core.workspace: a key to an existing table would bind the
 // previous release's deletes. The server clears a deleted workspace's rows.
@@ -78,7 +79,6 @@ export class AddAvoraOpportunityCommercialStateFastInstanceCommand
         "occurredAt" TIMESTAMP WITH TIME ZONE NOT NULL,
         "recordedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
         "sourceRef" text,
-        "sourceSha256" text,
         "sourceTurn" integer,
         "spanStart" integer,
         "spanEnd" integer,
@@ -123,9 +123,6 @@ export class AddAvoraOpportunityCommercialStateFastInstanceCommand
           "sourceRef" IS NULL
           OR "sourceRef" ~ '^[a-z][a-z0-9-]*:[0-9a-f-]{36}:[a-z][a-z0-9_]*/[A-Za-z0-9._/-]{1,200}$'
         ),
-        CONSTRAINT "CHK_AVORA_COMMERCIAL_CHANGE_SHA256" CHECK (
-          "sourceSha256" IS NULL OR "sourceSha256" ~ '^[0-9a-f]{64}$'
-        ),
         CONSTRAINT "CHK_AVORA_COMMERCIAL_CHANGE_TURN" CHECK (
           "sourceTurn" IS NULL OR "sourceTurn" >= 0
         ),
@@ -139,7 +136,7 @@ export class AddAvoraOpportunityCommercialStateFastInstanceCommand
         ),
         CONSTRAINT "CHK_AVORA_COMMERCIAL_CHANGE_EVIDENCE" CHECK (
           "kind" NOT LIKE 'record\\_%' OR (
-            "sourceRef" IS NOT NULL AND "sourceSha256" IS NOT NULL
+            "sourceRef" IS NOT NULL
             AND "spanStart" IS NOT NULL AND "revision" IS NOT NULL
           )
         )
