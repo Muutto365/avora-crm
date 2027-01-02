@@ -103,8 +103,9 @@ export class AddAvoraOpportunityCommercialStateFastInstanceCommand
         CONSTRAINT "CHK_AVORA_COMMERCIAL_CHANGE_KIND" CHECK (
           "kind" IN ('record_intent', 'record_objection', 'record_blocker',
             'record_contact_preference', 'record_requested_time', 'record_competitor',
-            'record_outcome', 'set_intent', 'set_resolution', 'set_contact_restriction',
-            'set_promise', 'retract', 'claim', 'release', 'reopen',
+            'record_outcome', 'set_intent', 'set_resolution',
+            'add_contact_restriction', 'remove_contact_restriction', 'set_promise',
+            'retract', 'claim', 'release', 'reopen',
             'reply_received', 'opted_out')
         ),
         CONSTRAINT "CHK_AVORA_COMMERCIAL_CHANGE_CODE" CHECK (

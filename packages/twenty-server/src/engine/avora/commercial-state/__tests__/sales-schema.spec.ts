@@ -10,6 +10,7 @@ import {
 const TENANT = '1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
 const CHECK_VIOLATION = '23514';
 const UNIQUE_VIOLATION = '23505';
+const RESTRICT_VIOLATION = '23001';
 
 describeWithDatabase('sales experiment and decision schema', () => {
   let database: TestDatabase;
@@ -101,6 +102,29 @@ describeWithDatabase('sales experiment and decision schema', () => {
     await expect(
       insert('avoraSalesExperiment', { ...experiment(), ...overrides }),
     ).rejects.toMatchObject({ code: CHECK_VIOLATION });
+  });
+
+  it.each([
+    ['the share of the control group', '"controlProbability" = 0.2'],
+    ['the variants', `"variants" = '{price}'`],
+    ['the order of the variants', `"variants" = '{open_point,price}'`],
+    ['the kind of message', `"messageKind" = 'lead_followup_email'`],
+    ['the version', '"version" = 2'],
+  ])('refuses to change %s of a version, and takes another version beside it', async (_, set) => {
+    const row = experiment();
+    const change = (assignments: string) =>
+      database.dataSource.query(
+        `UPDATE "core"."avoraSalesExperiment" SET ${assignments} WHERE "workspaceId" = $1`,
+        [row.workspaceId],
+      );
+
+    await insert('avoraSalesExperiment', row);
+    await expect(change(set)).rejects.toMatchObject({ code: RESTRICT_VIOLATION });
+    await expect(change(`"enrolling" = true, ${set}`)).rejects.toMatchObject({
+      code: RESTRICT_VIOLATION,
+    });
+    await change('"enrolling" = true');
+    await insert('avoraSalesExperiment', { ...row, version: 2, controlProbability: '0.2' });
   });
 
   it('puts an opportunity in one group of an experiment, whatever its version', async () => {
