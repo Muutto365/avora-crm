@@ -77,6 +77,7 @@ describeWithDatabase('commercial state schema', () => {
       resolution: 'unanswered',
       resolutionUntil: null,
       contactRestriction: 'none',
+      needsPerson: false,
       promiseTaskRef: null,
       claimedBySubject: null,
       claimedAt: null,

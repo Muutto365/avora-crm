@@ -28,6 +28,7 @@ export class AddAvoraOpportunityCommercialStateFastInstanceCommand
         "resolutionUntil" date,
         "resolutionUntilReason" text,
         "contactRestriction" text NOT NULL DEFAULT 'none',
+        "needsPerson" boolean NOT NULL DEFAULT false,
         "promiseTaskRef" text,
         "claimedBySubject" text,
         "claimedAt" TIMESTAMP WITH TIME ZONE,
@@ -102,7 +103,8 @@ export class AddAvoraOpportunityCommercialStateFastInstanceCommand
           "kind" IN ('record_intent', 'record_objection', 'record_blocker',
             'record_contact_preference', 'record_requested_time', 'record_competitor',
             'record_outcome', 'set_intent', 'set_resolution', 'set_contact_restriction',
-            'set_promise', 'retract', 'claim', 'release', 'reopen')
+            'set_promise', 'retract', 'claim', 'release', 'reopen',
+            'reply_received', 'opted_out')
         ),
         CONSTRAINT "CHK_AVORA_COMMERCIAL_CHANGE_CODE" CHECK (
           "code" IS NULL OR "code" ~ '^[a-z_]{1,32}$'
