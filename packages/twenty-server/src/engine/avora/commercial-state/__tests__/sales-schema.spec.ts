@@ -166,15 +166,14 @@ describeWithDatabase('sales experiment and decision schema', () => {
     }
   });
 
-  it('erases all of it with the opportunity, and keeps the group of the lead that followed', async () => {
-    const earlier = await addOpportunity();
-    const later = await addOpportunity(earlier.workspaceId);
-    const original = assignment(earlier);
-    const sent = decision(earlier);
+  it('erases all of it with the opportunity', async () => {
+    const key = await addOpportunity();
+    const other = await addOpportunity(key.workspaceId);
+    const sent = decision(key);
 
-    await insert('avoraSalesExperiment', experiment(earlier.workspaceId));
-    await insert('avoraSalesAssignment', original);
-    await insert('avoraSalesAssignment', { ...assignment(later), inheritedFromId: original.id });
+    await insert('avoraSalesExperiment', experiment(key.workspaceId));
+    await insert('avoraSalesAssignment', assignment(key));
+    await insert('avoraSalesAssignment', assignment(other));
     await insert('avoraSalesDecision', sent);
     await insert('avoraSalesDecisionOutcome', {
       decisionId: sent.id,
@@ -184,7 +183,7 @@ describeWithDatabase('sales experiment and decision schema', () => {
     });
     await database.dataSource.query(
       `DELETE FROM "core"."avoraOpportunityCommercialState" WHERE "opportunityId" = $1`,
-      [earlier.opportunityId],
+      [key.opportunityId],
     );
 
     const rows = async (table: string, column: string, value: string) =>
@@ -192,8 +191,8 @@ describeWithDatabase('sales experiment and decision schema', () => {
 
     expect(await rows('avoraSalesDecision', 'id', sent.id)).toEqual([]);
     expect(await rows('avoraSalesDecisionOutcome', 'decisionId', sent.id)).toEqual([]);
-    expect(await rows('avoraSalesAssignment', 'workspaceId', earlier.workspaceId)).toMatchObject([
-      { opportunityId: later.opportunityId, arm: 'treatment', inheritedFromId: null },
+    expect(await rows('avoraSalesAssignment', 'workspaceId', key.workspaceId)).toMatchObject([
+      { opportunityId: other.opportunityId, arm: 'treatment' },
     ]);
   });
 });

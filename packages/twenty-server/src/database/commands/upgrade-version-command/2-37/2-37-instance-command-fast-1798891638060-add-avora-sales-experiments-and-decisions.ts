@@ -74,7 +74,6 @@ export class AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand
         "arm" text NOT NULL,
         "variant" text,
         "probability" double precision NOT NULL,
-        "inheritedFromId" uuid,
         "occurredAt" TIMESTAMP WITH TIME ZONE NOT NULL,
         "assignedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
         CONSTRAINT "PK_avoraSalesAssignment_id" PRIMARY KEY ("id"),
@@ -87,9 +86,6 @@ export class AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand
         CONSTRAINT "FK_AVORA_SALES_ASSIGNMENT_EXPERIMENT"
           FOREIGN KEY ("workspaceId", "experimentKey", "experimentVersion")
           REFERENCES "core"."avoraSalesExperiment" ("workspaceId", "key", "version"),
-        CONSTRAINT "FK_AVORA_SALES_ASSIGNMENT_INHERITED"
-          FOREIGN KEY ("inheritedFromId")
-          REFERENCES "core"."avoraSalesAssignment" ("id") ON DELETE SET NULL,
         CONSTRAINT "CHK_AVORA_SALES_ASSIGNMENT_ARM" CHECK (
           ("arm" = 'control' AND "variant" IS NULL)
           OR ("arm" = 'treatment' AND "variant" IS NOT NULL
@@ -99,10 +95,6 @@ export class AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand
           "probability" > 0 AND "probability" < 1
         )
       )`,
-    );
-    await queryRunner.query(
-      `CREATE INDEX IF NOT EXISTS "IDX_AVORA_SALES_ASSIGNMENT_INHERITED"
-        ON "core"."avoraSalesAssignment" ("inheritedFromId")`,
     );
 
     await queryRunner.query(
