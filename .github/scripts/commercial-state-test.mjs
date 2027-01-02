@@ -18,6 +18,7 @@ const PORT = 3010;
 const ENABLED_URL = `http://localhost:${PORT}`;
 const ROOT = '/internal/avora/v1/opportunities';
 const CLAIMERS = 12;
+const CLAIM_ROUNDS = 8;
 
 const serviceToken = (client) =>
   mint(
@@ -268,6 +269,24 @@ export const commercialStateChecks = async ({ check, defaultUrl }) => {
         history.json.changes?.[0]?.actor === `human:${other}`,
       history,
     );
+
+    // People who have only just signed in for the first time, all at once.
+    for (let round = 1; round <= CLAIM_ROUNDS; round += 1) {
+      const newcomers = Array.from({ length: CLAIMERS }, () => randomUUID());
+      const fresh = await record('/rest/opportunities', { body: { name: `State ${round}` } });
+      const path = `${ROOT}/${fresh.json?.data?.createOpportunity?.id}`;
+      const seen = await Promise.all(
+        newcomers.map((sub) => call(ENABLED_URL, `${path}/commercial-history`, { method: 'GET', token: as(sub) })),
+      );
+      const answers = await Promise.all(newcomers.map((sub) => call(ENABLED_URL, `${path}/claim`, { token: as(sub) })));
+      check(
+        `commercial state: newcomers are let in, and one of them wins (round ${round})`,
+        seen.every(({ status }) => status === 200) &&
+          answers.filter(({ status }) => status === 200).length === 1 &&
+          answers.every(({ status }) => [200, 409].includes(status)),
+        { seen: seen.map(({ status }) => status), answers: answers.map(({ status, json }) => [status, json.message]) },
+      );
+    }
 
     // Erased through the server that has it off: nothing may outlive it.
     await record(`/rest/opportunities/${id}`, { method: 'DELETE' });
