@@ -17,6 +17,7 @@ import { AvoraIdentityBindingEntity } from 'src/engine/avora/identity/avora-iden
 import { AuthException } from 'src/engine/core-modules/auth/auth.exception';
 import { AccessTokenService } from 'src/engine/core-modules/auth/token/services/access-token.service';
 import { getAuthExceptionRestStatus } from 'src/engine/core-modules/auth/utils/get-auth-exception-rest-status.util';
+import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
 
 export type CrmPerson = {
   workspaceId: string;
@@ -39,6 +40,8 @@ export class CrmPersonGuard implements CanActivate {
     private readonly accessTokenService: AccessTokenService,
     @InjectRepository(AvoraIdentityBindingEntity)
     private readonly bindingRepository: Repository<AvoraIdentityBindingEntity>,
+    @InjectRepository(WorkspaceEntity)
+    private readonly workspaceRepository: Repository<WorkspaceEntity>,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -55,9 +58,15 @@ export class CrmPersonGuard implements CanActivate {
       throw new ForbiddenException('not_a_person');
     }
 
+    // The workspace of the request comes from a cache, which leaves it out.
+    const stored = await this.workspaceRepository.findOne({
+      select: { id: true, tenantId: true },
+      where: { id: workspace.id },
+    });
+
     request.crmPerson = {
       workspaceId: workspace.id,
-      tenantId: workspace.tenantId,
+      tenantId: stored?.tenantId ?? null,
       userWorkspaceId,
       subject: binding.subject,
     };

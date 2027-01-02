@@ -310,6 +310,9 @@ describe('CrmPersonGuard', () => {
     const guard = new CrmPersonGuard(
       { validateTokenByRequest } as unknown as AccessTokenService,
       { findOne } as unknown as Repository<AvoraIdentityBindingEntity>,
+      {
+        findOne: jest.fn().mockResolvedValue({ id: 'workspace-a', tenantId: TENANT }),
+      } as unknown as Repository<WorkspaceEntity>,
     );
 
     await guard.canActivate({
@@ -321,7 +324,7 @@ describe('CrmPersonGuard', () => {
   const signedIn = {
     user: { id: 'user-1' },
     userWorkspaceId: 'user-workspace-1',
-    workspace: { id: 'workspace-a', tenantId: TENANT },
+    workspace: { id: 'workspace-a' },
   };
 
   it('knows a signed-in person by their subject at the identity provider', async () => {

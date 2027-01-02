@@ -64,7 +64,7 @@ export const activeChanges = <TChange extends ProjectableChange>(
 // that disagree with it: one message can say two things.
 const newestOf = (changes: readonly ProjectableChange[], kinds: readonly ChangeKind[]) => {
   const candidates = changes.filter(({ kind }) => kinds.includes(kind));
-  const newest = candidates.at(-1);
+  const newest: ProjectableChange | undefined = candidates[candidates.length - 1];
 
   if (!isDefined(newest)) {
     return { newest: undefined, isContradicted: false, sameMoment: [] };
