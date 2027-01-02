@@ -165,7 +165,6 @@ export class SalesServiceController {
             variant: null,
             probability: null,
             assigned_at: null,
-            inherited_from: null,
             reason: 'not_enrolling',
           };
     });

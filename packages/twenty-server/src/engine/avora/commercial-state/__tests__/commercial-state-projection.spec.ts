@@ -115,7 +115,7 @@ describe('projectCommercialState', () => {
   it('lets observations tighten the contact restriction, and only a person loosen it', () => {
     const noContact = observed('record_contact_preference', 'no_contact', '09:00');
     const callMe = observed('record_contact_preference', 'call_me', '10:00');
-    const cleared = decided('set_contact_restriction', 'none', '11:00');
+    const cleared = decided('remove_contact_restriction', 'no_contact', '11:00');
 
     expect(project(noContact, callMe).contactRestrictions).toEqual(['no_contact']);
     expect(project(noContact, callMe, cleared).contactRestrictions).toEqual([]);
@@ -130,7 +130,7 @@ describe('projectCommercialState', () => {
       ...observed('record_contact_preference', 'no_calls', '09:00'),
       id: 'no-calls',
     };
-    const noAutomated = decided('set_contact_restriction', 'no_automated', '10:00');
+    const noAutomated = decided('add_contact_restriction', 'no_automated', '10:00');
     const smsOnly = observed('record_contact_preference', 'sms_only', '11:00');
 
     for (const order of permutations([noCalls, noAutomated, smsOnly])) {
@@ -141,13 +141,12 @@ describe('projectCommercialState', () => {
       ]);
     }
 
-    expect(
-      project(
-        noCalls,
-        noAutomated,
-        decided('retract', null, '12:00', { supersedesId: 'no-calls' }),
-      ).contactRestrictions,
-    ).toEqual(['no_automated']);
+    for (const lifted of [
+      decided('retract', null, '12:00', { supersedesId: 'no-calls' }),
+      decided('remove_contact_restriction', 'no_calls', '12:00'),
+    ]) {
+      expect(project(noCalls, noAutomated, lifted).contactRestrictions).toEqual(['no_automated']);
+    }
   });
 
   describe('an answer nobody has interpreted', () => {
@@ -181,13 +180,22 @@ describe('projectCommercialState', () => {
 
     it('needs a person while it may be an opt-out, and not when one has seen it', () => {
       const possible = replied('10:00', 'possible_opt_out');
-      const settled = decided('set_contact_restriction', 'none', '11:00');
+      const settled = decided('remove_contact_restriction', 'no_automated', '11:00');
 
       expect(project(possible)).toMatchObject({ needsPerson: true, contactRestrictions: [] });
       expect(project(possible, decided('set_intent', 'interested', '11:00')).needsPerson).toBe(
         true,
       );
-      expect(project(possible, settled).needsPerson).toBe(false);
+      expect(
+        project(possible, decided('remove_contact_restriction', 'no_calls', '11:00')).needsPerson,
+      ).toBe(true);
+      expect(project(possible, settled)).toMatchObject({
+        needsPerson: false,
+        contactRestrictions: [],
+      });
+      expect(
+        project(possible, decided('add_contact_restriction', 'no_automated', '11:00')),
+      ).toMatchObject({ needsPerson: false, contactRestrictions: ['no_automated'] });
       // Decided before the answer had arrived, whenever it was written.
       expect(project(settled, possible).needsPerson).toBe(true);
     });
@@ -211,7 +219,7 @@ describe('projectCommercialState', () => {
     });
 
     it('lets only a person who knew of an opt-out lift it', () => {
-      const cleared = decided('set_contact_restriction', 'none', '12:00');
+      const cleared = decided('remove_contact_restriction', 'no_automated', '12:00');
 
       expect(project(optedOut('10:00'), cleared).contactRestrictions).toEqual([]);
       expect(project(cleared, optedOut('10:00')).contactRestrictions).toEqual(['no_automated']);

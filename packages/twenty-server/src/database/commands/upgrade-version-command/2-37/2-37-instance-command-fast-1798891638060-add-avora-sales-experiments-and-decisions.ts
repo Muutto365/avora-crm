@@ -45,6 +45,25 @@ export class AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand
       )`,
     );
 
+    // Groups drawn under one definition and counted under another would spoil
+    // the comparison: what changes is a new version.
+    await queryRunner.query(
+      `CREATE OR REPLACE FUNCTION "core"."avoraSalesExperimentIsFixed"() RETURNS trigger AS $$
+      BEGIN
+        IF to_jsonb(NEW) - 'enrolling' IS DISTINCT FROM to_jsonb(OLD) - 'enrolling' THEN
+          RAISE EXCEPTION 'a version of an experiment is fixed: define a new one'
+            USING ERRCODE = 'restrict_violation';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql`,
+    );
+    await queryRunner.query(
+      `CREATE OR REPLACE TRIGGER "TRG_AVORA_SALES_EXPERIMENT_FIXED"
+        BEFORE UPDATE ON "core"."avoraSalesExperiment"
+        FOR EACH ROW EXECUTE FUNCTION "core"."avoraSalesExperimentIsFixed"()`,
+    );
+
     await queryRunner.query(
       `CREATE TABLE IF NOT EXISTS "core"."avoraSalesAssignment" (
         "id" uuid NOT NULL,
@@ -55,7 +74,6 @@ export class AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand
         "arm" text NOT NULL,
         "variant" text,
         "probability" double precision NOT NULL,
-        "inheritedFromId" uuid,
         "occurredAt" TIMESTAMP WITH TIME ZONE NOT NULL,
         "assignedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
         CONSTRAINT "PK_avoraSalesAssignment_id" PRIMARY KEY ("id"),
@@ -68,9 +86,6 @@ export class AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand
         CONSTRAINT "FK_AVORA_SALES_ASSIGNMENT_EXPERIMENT"
           FOREIGN KEY ("workspaceId", "experimentKey", "experimentVersion")
           REFERENCES "core"."avoraSalesExperiment" ("workspaceId", "key", "version"),
-        CONSTRAINT "FK_AVORA_SALES_ASSIGNMENT_INHERITED"
-          FOREIGN KEY ("inheritedFromId")
-          REFERENCES "core"."avoraSalesAssignment" ("id") ON DELETE SET NULL,
         CONSTRAINT "CHK_AVORA_SALES_ASSIGNMENT_ARM" CHECK (
           ("arm" = 'control' AND "variant" IS NULL)
           OR ("arm" = 'treatment' AND "variant" IS NOT NULL
@@ -80,10 +95,6 @@ export class AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand
           "probability" > 0 AND "probability" < 1
         )
       )`,
-    );
-    await queryRunner.query(
-      `CREATE INDEX IF NOT EXISTS "IDX_AVORA_SALES_ASSIGNMENT_INHERITED"
-        ON "core"."avoraSalesAssignment" ("inheritedFromId")`,
     );
 
     await queryRunner.query(
@@ -173,5 +184,6 @@ export class AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand
     await queryRunner.query(`DROP TABLE IF EXISTS "core"."avoraSalesDecision"`);
     await queryRunner.query(`DROP TABLE IF EXISTS "core"."avoraSalesAssignment"`);
     await queryRunner.query(`DROP TABLE IF EXISTS "core"."avoraSalesExperiment"`);
+    await queryRunner.query(`DROP FUNCTION IF EXISTS "core"."avoraSalesExperimentIsFixed"()`);
   }
 }

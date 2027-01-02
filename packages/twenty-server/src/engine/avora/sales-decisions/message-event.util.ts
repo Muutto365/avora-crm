@@ -1,7 +1,6 @@
 import { isDefined } from 'twenty-shared/utils';
 
 import {
-  BOOKING_EVENT_SOURCE,
   BookingEventConfigError,
   type LeadReference,
   parseLeadReference,
@@ -65,11 +64,10 @@ export const parseMessageEvent = (
     return undefined;
   }
 
-  const { specversion, id, source, type, subject, tenantid, data } = document;
+  const { specversion, id, type, subject, tenantid, data } = document;
 
   if (
     specversion !== '1.0' ||
-    source !== BOOKING_EVENT_SOURCE ||
     typeof type !== 'string' ||
     !type.startsWith(typePrefix)
   ) {

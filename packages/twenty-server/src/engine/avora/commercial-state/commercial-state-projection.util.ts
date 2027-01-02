@@ -138,49 +138,52 @@ const projectResolution = (
   };
 };
 
-// By what was known, not by when it happened.
-const isSettledBy = (
-  change: ProjectableChange,
-  decision: ProjectableChange | undefined,
-): boolean =>
-  isDefined(decision) && Number(decision.resultingVersion) > Number(change.resultingVersion);
+const RESTRICTION_KINDS: readonly ChangeKind[] = [
+  'record_contact_preference',
+  'add_contact_restriction',
+  'remove_contact_restriction',
+];
+
+// Whoever decided before it was recorded cannot have meant it, whenever it
+// happened: an opt-out holds also when it arrives late.
+const isKnownTo = (change: ProjectableChange, decision: ProjectableChange): boolean =>
+  Number(change.resultingVersion) < Number(decision.resultingVersion);
 
 // Each one asked for adds to those that hold, in the order of their list. Only
-// a person lifts any: all of them by deciding "none", or one by taking back
-// the change that set it.
-//
-// An opt-out that arrives late still holds: whoever decided "none" before it
-// came could not have meant it.
-const projectRestrictions = (changes: readonly ProjectableChange[]): ContactRestriction[] => {
-  const lifted = changes
-    .filter(({ kind, code }) => kind === 'set_contact_restriction' && code === 'none')
-    .pop();
-  const asked = new Set(
-    changes
-      .filter(
-        (change) =>
-          ['record_contact_preference', 'set_contact_restriction'].includes(change.kind) &&
-          (!isDefined(lifted) || byTimeThenAuthority(change, lifted) > 0),
-      )
-      .map(({ code }) => code),
-  );
+// a person lifts one: by removing it, or by taking back the change that set it.
+const projectRestrictions = (changes: readonly ProjectableChange[]): ContactRestriction[] =>
+  CONTACT_RESTRICTIONS.filter((restriction) => {
+    const ofIt = changes.filter(
+      ({ kind, code }) => RESTRICTION_KINDS.includes(kind) && code === restriction,
+    );
+    const newest: ProjectableChange | undefined = ofIt[ofIt.length - 1];
+    const removals = ofIt.filter(({ kind }) => kind === 'remove_contact_restriction');
 
-  if (changes.some((change) => change.kind === 'opted_out' && !isSettledBy(change, lifted))) {
-    asked.add('no_automated');
-  }
+    return (
+      (isDefined(newest) && newest.kind !== 'remove_contact_restriction') ||
+      (restriction === 'no_automated' &&
+        changes.some(
+          (change) =>
+            change.kind === 'opted_out' && !removals.some((removal) => isKnownTo(change, removal)),
+        ))
+    );
+  });
 
-  return CONTACT_RESTRICTIONS.filter((restriction) => asked.has(restriction));
-};
-
-// Until a person who has seen it says how the customer may be contacted.
+// Settled by a person who says of automated messages whether they may go on,
+// or that no contact may.
 const projectNeedsPerson = (changes: readonly ProjectableChange[]): boolean => {
-  const decisions = changes.filter(({ kind }) => kind === 'set_contact_restriction');
+  const decisions = changes.filter(
+    ({ kind, code }) =>
+      (code === 'no_automated' &&
+        ['add_contact_restriction', 'remove_contact_restriction'].includes(kind)) ||
+      (code === 'no_contact' && kind === 'add_contact_restriction'),
+  );
 
   return changes.some(
     (change) =>
       change.kind === 'reply_received' &&
       change.code === 'possible_opt_out' &&
-      !decisions.some((decision) => isSettledBy(change, decision)),
+      !decisions.some((decision) => isKnownTo(change, decision)),
   );
 };
 

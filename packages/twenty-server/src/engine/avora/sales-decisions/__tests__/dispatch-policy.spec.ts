@@ -17,8 +17,7 @@ const OPEN: CommercialStateSnapshot = {
   resolution_until: null,
   resolution_until_reason: null,
   ownership: { type: 'none', subject: null, claimed_at: null },
-  contact_restriction: 'none',
-  contact_restrictions: [],
+  contact_restriction: ['none'],
   needs_person: false,
   do_not_contact: false,
   promise_ref: null,
@@ -63,10 +62,10 @@ describe('decideDispatch', () => {
     ['the sale is lost', { stage: 'LOST' }, 'CANCEL', 'lost'],
     ['the record is in the trash', { deleted: true }, 'CANCEL', 'closed'],
     ['they may not be contacted', { do_not_contact: true }, 'SUPPRESS', 'do_not_contact'],
-    ['they want no contact', { contact_restrictions: ['no_contact'] }, 'SUPPRESS', 'contact_restricted'],
-    ['they want SMS only', { contact_restrictions: ['sms_only'] }, 'SUPPRESS', 'contact_restricted'],
-    ['they opted out', { contact_restrictions: ['sms_only', 'no_automated'] }, 'SUPPRESS', 'opted_out'],
-    ['they opted out and want no contact', { contact_restrictions: ['no_automated', 'no_contact'] }, 'SUPPRESS', 'contact_restricted'],
+    ['they want no contact', { contact_restriction: ['no_contact'] }, 'SUPPRESS', 'contact_restricted'],
+    ['they want SMS only', { contact_restriction: ['sms_only'] }, 'SUPPRESS', 'contact_restricted'],
+    ['they opted out', { contact_restriction: ['sms_only', 'no_automated'] }, 'SUPPRESS', 'opted_out'],
+    ['they opted out and want no contact', { contact_restriction: ['no_automated', 'no_contact'] }, 'SUPPRESS', 'contact_restricted'],
     ['an answer may be an opt-out', { needs_person: true }, 'SUPPRESS', 'contact_restricted'],
     ['a person has taken them on', { ownership: CLAIMED }, 'SUPPRESS', 'human_claimed'],
     ['a call was promised', { promise_ref: 'kajo:t:task/1' }, 'SUPPRESS', 'promised_callback'],
@@ -164,10 +163,10 @@ describe('decideDispatch', () => {
     } as const;
 
     expect(decide({}, scout)).toMatchObject({ action: 'SEND', templateVariant: 'price' });
-    expect(decide({ contact_restrictions: ['no_calls', 'sms_only'] }, scout)).toMatchObject({
+    expect(decide({ contact_restriction: ['no_calls', 'sms_only'] }, scout)).toMatchObject({
       action: 'SEND',
     });
-    expect(decide({ contact_restrictions: ['no_automated'] }, scout)).toMatchObject({
+    expect(decide({ contact_restriction: ['no_automated'] }, scout)).toMatchObject({
       action: 'SUPPRESS',
       reason: 'opted_out',
     });

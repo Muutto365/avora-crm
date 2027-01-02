@@ -29,11 +29,11 @@ type Caller = { tenantId: string; now: number };
 
 // A lead's opportunity has an id that follows from its reference, so it can be
 // named before the lead's own event has arrived.
-export const readLead = (value: unknown, tenantId: string, field = 'lead_ref'): string => {
+export const readLead = (value: unknown, tenantId: string): string => {
   const lead: LeadReference | undefined = parseLeadReference(value);
 
   if (!isDefined(lead) || lead.tenantId !== tenantId) {
-    throw new InvalidRequestError(field);
+    throw new InvalidRequestError('lead_ref');
   }
 
   return opportunityIdForLead(lead.reference);
@@ -55,7 +55,6 @@ export const takeLead = (
 
 export type AssignmentRequest = {
   opportunityId: string;
-  predecessorId: string | null;
   experimentKey: string;
   occurredAt: Date;
 };
@@ -66,26 +65,17 @@ export const parseAssignmentRequest = (
 ): AssignmentRequest => {
   const request = readRecord(body, 'body', [
     'lead_ref',
-    'predecessor_lead_ref',
     'experiment',
     'occurred_at',
     'idempotency_key',
   ]);
   const opportunityId = readLead(request.lead_ref, tenantId);
-  const predecessorId = isDefined(request.predecessor_lead_ref)
-    ? readLead(request.predecessor_lead_ref, tenantId, 'predecessor_lead_ref')
-    : null;
-
-  if (predecessorId === opportunityId) {
-    throw new InvalidRequestError('predecessor_lead_ref');
-  }
 
   // Checked and not kept: there is one assignment whatever the key.
   readPattern(request.idempotency_key, IDEMPOTENCY_KEY_PATTERN, 'idempotency_key');
 
   return {
     opportunityId,
-    predecessorId,
     experimentKey: readPattern(request.experiment, EXPERIMENT_KEY_PATTERN, 'experiment'),
     occurredAt: readOccurredAt(request.occurred_at, now),
   };

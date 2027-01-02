@@ -12,7 +12,7 @@ const PREFIX = 'com.example.messages.message.';
 const event = (name: string, data: Record<string, unknown> = {}, envelope = {}) => ({
   specversion: '1.0',
   id: '0194261f-0000-7000-8000-000000000015',
-  source: '/booking',
+  source: '/messages',
   type: `${PREFIX}${name}`,
   subject: `messages:${TENANT}:message/${MESSAGE_ID}`,
   // Later than what happened: the event was passed on.
@@ -81,9 +81,8 @@ describe('parseMessageEvent', () => {
     });
   });
 
-  it('is for another reader while it is not configured, or of another source or type', () => {
+  it('is for another reader while it is not configured, or of another type', () => {
     expect(parseMessageEvent(event('received'), undefined)).toBeUndefined();
-    expect(parseMessageEvent(event('received', {}, { source: '/other' }), PREFIX)).toBeUndefined();
     expect(
       parseMessageEvent(event('received', {}, { type: 'com.example.booking.created' }), PREFIX),
     ).toBeUndefined();

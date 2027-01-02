@@ -10,7 +10,6 @@ export const assignmentResponse = (assignment: AvoraSalesAssignmentEntity) => ({
   variant: assignment.variant,
   probability: assignment.probability,
   assigned_at: assignment.assignedAt.toISOString(),
-  inherited_from: assignment.inheritedFromId,
 });
 
 export const decisionResponse = (decision: AvoraSalesDecisionEntity) => ({

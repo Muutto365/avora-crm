@@ -46,7 +46,7 @@ export class SalesStore {
     workspaceId: string,
     request: AssignmentRequest,
   ): Promise<AvoraSalesAssignmentEntity | undefined> {
-    const { opportunityId, predecessorId, experimentKey, occurredAt } = request;
+    const { opportunityId, experimentKey, occurredAt } = request;
     const where = { workspaceId, opportunityId, experimentKey };
     const existing = await this.dataSource.manager.findOneBy(AvoraSalesAssignmentEntity, where);
 
@@ -54,53 +54,24 @@ export class SalesStore {
       return existing;
     }
 
-    // One move has one assignment. The earlier lead's is made first if it has
-    // none, so the two cannot be drawn apart.
-    const inherited = isDefined(predecessorId)
-      ? await this.assign(workspaceId, {
-          ...request,
-          opportunityId: predecessorId,
-          predecessorId: null,
-        })
-      : undefined;
-    const experiment = isDefined(inherited)
-      ? undefined
-      : await this.dataSource.manager.findOne(AvoraSalesExperimentEntity, {
-          where: { workspaceId, key: experimentKey },
-          order: { version: 'DESC' },
-        });
+    const experiment = await this.dataSource.manager.findOne(AvoraSalesExperimentEntity, {
+      where: { workspaceId, key: experimentKey },
+      order: { version: 'DESC' },
+    });
 
-    if (!isDefined(inherited) && experiment?.enrolling !== true) {
+    if (experiment?.enrolling !== true) {
       return undefined;
     }
 
-    const assigned = isDefined(inherited)
-      ? {
-          experimentVersion: inherited.experimentVersion,
-          arm: inherited.arm,
-          variant: inherited.variant,
-          probability: inherited.probability,
-          inheritedFromId: inherited.inheritedFromId ?? inherited.id,
-        }
-      : isDefined(experiment)
-        ? {
-            experimentVersion: experiment.version,
-            ...drawAssignment(
-              {
-                key: experimentKey,
-                version: experiment.version,
-                controlProbability: Number(experiment.controlProbability),
-                variants: experiment.variants,
-              },
-              opportunityId,
-            ),
-            inheritedFromId: null,
-          }
-        : undefined;
-
-    if (!isDefined(assigned)) {
-      return undefined;
-    }
+    const drawn = drawAssignment(
+      {
+        key: experimentKey,
+        version: experiment.version,
+        controlProbability: Number(experiment.controlProbability),
+        variants: experiment.variants,
+      },
+      opportunityId,
+    );
 
     return this.dataSource.transaction(async (manager) => {
       await lockState(manager, { workspaceId, opportunityId });
@@ -110,7 +81,8 @@ export class SalesStore {
         .into(AvoraSalesAssignmentEntity)
         .values({
           ...where,
-          ...assigned,
+          ...drawn,
+          experimentVersion: experiment.version,
           id: v5(`assignment/${workspaceId}/${experimentKey}/${opportunityId}`, NAMESPACE),
           occurredAt,
         })

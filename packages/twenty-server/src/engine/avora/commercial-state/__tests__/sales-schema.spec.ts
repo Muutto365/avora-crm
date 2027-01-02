@@ -10,6 +10,7 @@ import {
 const TENANT = '1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
 const CHECK_VIOLATION = '23514';
 const UNIQUE_VIOLATION = '23505';
+const RESTRICT_VIOLATION = '23001';
 
 describeWithDatabase('sales experiment and decision schema', () => {
   let database: TestDatabase;
@@ -103,6 +104,29 @@ describeWithDatabase('sales experiment and decision schema', () => {
     ).rejects.toMatchObject({ code: CHECK_VIOLATION });
   });
 
+  it.each([
+    ['the share of the control group', '"controlProbability" = 0.2'],
+    ['the variants', `"variants" = '{price}'`],
+    ['the order of the variants', `"variants" = '{open_point,price}'`],
+    ['the kind of message', `"messageKind" = 'lead_followup_email'`],
+    ['the version', '"version" = 2'],
+  ])('refuses to change %s of a version, and takes another version beside it', async (_, set) => {
+    const row = experiment();
+    const change = (assignments: string) =>
+      database.dataSource.query(
+        `UPDATE "core"."avoraSalesExperiment" SET ${assignments} WHERE "workspaceId" = $1`,
+        [row.workspaceId],
+      );
+
+    await insert('avoraSalesExperiment', row);
+    await expect(change(set)).rejects.toMatchObject({ code: RESTRICT_VIOLATION });
+    await expect(change(`"enrolling" = true, ${set}`)).rejects.toMatchObject({
+      code: RESTRICT_VIOLATION,
+    });
+    await change('"enrolling" = true');
+    await insert('avoraSalesExperiment', { ...row, version: 2, controlProbability: '0.2' });
+  });
+
   it('puts an opportunity in one group of an experiment, whatever its version', async () => {
     const key = await addOpportunity();
 
@@ -142,15 +166,14 @@ describeWithDatabase('sales experiment and decision schema', () => {
     }
   });
 
-  it('erases all of it with the opportunity, and keeps the group of the lead that followed', async () => {
-    const earlier = await addOpportunity();
-    const later = await addOpportunity(earlier.workspaceId);
-    const original = assignment(earlier);
-    const sent = decision(earlier);
+  it('erases all of it with the opportunity', async () => {
+    const key = await addOpportunity();
+    const other = await addOpportunity(key.workspaceId);
+    const sent = decision(key);
 
-    await insert('avoraSalesExperiment', experiment(earlier.workspaceId));
-    await insert('avoraSalesAssignment', original);
-    await insert('avoraSalesAssignment', { ...assignment(later), inheritedFromId: original.id });
+    await insert('avoraSalesExperiment', experiment(key.workspaceId));
+    await insert('avoraSalesAssignment', assignment(key));
+    await insert('avoraSalesAssignment', assignment(other));
     await insert('avoraSalesDecision', sent);
     await insert('avoraSalesDecisionOutcome', {
       decisionId: sent.id,
@@ -160,7 +183,7 @@ describeWithDatabase('sales experiment and decision schema', () => {
     });
     await database.dataSource.query(
       `DELETE FROM "core"."avoraOpportunityCommercialState" WHERE "opportunityId" = $1`,
-      [earlier.opportunityId],
+      [key.opportunityId],
     );
 
     const rows = async (table: string, column: string, value: string) =>
@@ -168,8 +191,8 @@ describeWithDatabase('sales experiment and decision schema', () => {
 
     expect(await rows('avoraSalesDecision', 'id', sent.id)).toEqual([]);
     expect(await rows('avoraSalesDecisionOutcome', 'decisionId', sent.id)).toEqual([]);
-    expect(await rows('avoraSalesAssignment', 'workspaceId', earlier.workspaceId)).toMatchObject([
-      { opportunityId: later.opportunityId, arm: 'treatment', inheritedFromId: null },
+    expect(await rows('avoraSalesAssignment', 'workspaceId', key.workspaceId)).toMatchObject([
+      { opportunityId: other.opportunityId, arm: 'treatment' },
     ]);
   });
 });

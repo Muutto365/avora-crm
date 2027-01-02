@@ -2,7 +2,8 @@ import { Column, Entity, PrimaryColumn } from 'typeorm';
 
 import { type MessageKind } from 'src/engine/avora/sales-decisions/sales.types';
 
-// A version is never changed but for whether it enrols.
+// A version is never changed but for whether it enrols: nothing here offers
+// more, and a trigger of the table refuses it.
 // The table and its checks are created by the 2.37 instance command
 // add-avora-sales-experiments-and-decisions.
 @Entity({ name: 'avoraSalesExperiment', schema: 'core' })
