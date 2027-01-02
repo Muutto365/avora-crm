@@ -127,6 +127,18 @@ describeWithDatabase('sales experiment and decision schema', () => {
     await insert('avoraSalesExperiment', { ...row, version: 2, controlProbability: '0.2' });
   });
 
+  it('keeps every version of an experiment about one kind of message', async () => {
+    const row = experiment();
+    const email = { ...row, version: 2, messageKind: 'lead_followup_email' };
+
+    await insert('avoraSalesExperiment', row);
+    await expect(insert('avoraSalesExperiment', email)).rejects.toMatchObject({
+      code: RESTRICT_VIOLATION,
+    });
+    await insert('avoraSalesExperiment', { ...email, version: 1, key: 'another_email' });
+    await insert('avoraSalesExperiment', { ...email, workspaceId: experiment().workspaceId });
+  });
+
   it('deletes no version, except with its whole workspace', async () => {
     const row = experiment();
     const other = experiment();
