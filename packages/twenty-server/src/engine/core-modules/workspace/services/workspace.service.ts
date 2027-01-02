@@ -25,6 +25,7 @@ import { ApplicationUninstallService } from 'src/engine/core-modules/application
 import { PreInstalledAppsService } from 'src/engine/core-modules/application/pre-installed-apps/pre-installed-apps.service';
 import { type AuthContextUser } from 'src/engine/core-modules/auth/types/auth-context.type';
 import { AvoraOpportunityCommercialStateEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-state.entity';
+import { AvoraSalesExperimentEntity } from 'src/engine/avora/sales-decisions/avora-sales-experiment.entity';
 import { BillingSubscriptionService } from 'src/engine/avora/removed-features/billing.placeholder';
 import { BillingService } from 'src/engine/avora/removed-features/billing.placeholder';
 import { DnsManagerService } from 'src/engine/avora/removed-features/dns-manager.placeholder';
@@ -668,6 +669,9 @@ export class WorkspaceService {
           // This distribution: no foreign key clears what engine/avora holds.
           await this.coreDataSource
             .getRepository(AvoraOpportunityCommercialStateEntity)
+            .delete({ workspaceId: workspace.id });
+          await this.coreDataSource
+            .getRepository(AvoraSalesExperimentEntity)
             .delete({ workspaceId: workspace.id });
 
           await this.workspaceRepository.delete(workspace.id);

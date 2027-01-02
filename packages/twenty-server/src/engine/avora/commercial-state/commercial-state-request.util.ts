@@ -40,7 +40,7 @@ const refuse = (field: string): never => {
   throw new InvalidRequestError(field);
 };
 
-const readRecord = (value: unknown, field: string, keys: readonly string[]): JsonRecord => {
+export const readRecord = (value: unknown, field: string, keys: readonly string[]): JsonRecord => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return refuse(field);
   }
@@ -50,7 +50,7 @@ const readRecord = (value: unknown, field: string, keys: readonly string[]): Jso
   return isDefined(unknownKey) ? refuse(`${field} has a key that is not known`) : (value as JsonRecord);
 };
 
-const readOneOf = <TValue extends string>(
+export const readOneOf = <TValue extends string>(
   value: unknown,
   options: readonly TValue[],
   field: string,
@@ -59,23 +59,27 @@ const readOneOf = <TValue extends string>(
 const readUuid = (value: unknown, field: string): string =>
   isUuid(value) ? value : refuse(field);
 
-const readPattern = (value: unknown, pattern: RegExp, field: string): string =>
+export const readPattern = (value: unknown, pattern: RegExp, field: string): string =>
   typeof value === 'string' && pattern.test(value) ? value : refuse(field);
 
 // A reference into the caller's own tenant.
-const readReference = (value: unknown, tenantId: string, field: string): string => {
+export const readReference = (value: unknown, tenantId: string, field: string): string => {
   const reference = readPattern(value, REFERENCE_PATTERN, field);
 
   return REFERENCE_PATTERN.exec(reference)?.[1] === tenantId ? reference : refuse(field);
 };
 
-// Newest wins, so a time in the future would win for as long as it is ahead.
-const readOccurredAt = (value: unknown, now: number): Date => {
-  const time = Date.parse(readPattern(value, TIMESTAMP_PATTERN, 'occurred_at'));
+export const readTimestamp = (value: unknown, field: string): Date => {
+  const time = Date.parse(readPattern(value, TIMESTAMP_PATTERN, field));
 
-  return Number.isNaN(time) || time > now + FUTURE_TOLERANCE_MILLISECONDS
-    ? refuse('occurred_at')
-    : new Date(time);
+  return Number.isNaN(time) ? refuse(field) : new Date(time);
+};
+
+// Newest wins, so a time in the future would win for as long as it is ahead.
+export const readOccurredAt = (value: unknown, now: number): Date => {
+  const time = readTimestamp(value, 'occurred_at');
+
+  return time.getTime() > now + FUTURE_TOLERANCE_MILLISECONDS ? refuse('occurred_at') : time;
 };
 
 const readOffset = (value: unknown, field: string): number =>

@@ -19,6 +19,18 @@ export type LiveFields = {
   ownerId: string | null;
   isDeleted: boolean;
   doNotContact: boolean | null;
+  // A company's request with nobody at it to contact: the company orders moves
+  // for its own customers, whose sale this is not.
+  isPartnerRequest: boolean;
+};
+
+// No record yet: a lead can be asked about before its own event has arrived.
+export const NO_RECORD: LiveFields = {
+  stage: null,
+  ownerId: null,
+  isDeleted: false,
+  doNotContact: null,
+  isPartnerRequest: false,
 };
 
 const NOTHING_KNOWN = projectCommercialState([]);

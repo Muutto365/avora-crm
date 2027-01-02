@@ -112,12 +112,6 @@ Directories:
   - **Off** unless the tenant is in `AVORA_COMMERCIAL_STATE_TENANTS`
     (comma-separated UUIDs; anything else stops boot). Off, every route
     answers 404 `not_enabled`.
-  - **Services,** each with its own service account (as in
-    `booking-events/`), from lists of their own, under
-    `/internal/avora/v1/opportunities/{id}/`:
-    `GET commercial-state` (`AVORA_COMMERCIAL_STATE_READERS`),
-    `POST observations` and `PUT promise`
-    (`AVORA_COMMERCIAL_STATE_WRITERS`).
   - **People,** with their own token and their role's rights to
     opportunities; never an API key: `GET commercial-history`, `POST claim`,
     `POST release`, `POST corrections`.
@@ -144,6 +138,37 @@ Directories:
     by naming its holder (`held_by`), and the history says who did it.
   - **Erasure:** it goes with the opportunity and with the workspace, whether
     the feature is on or off.
+- `sales-decisions/`: which group of an experiment a sale is in, and whether
+  a sales message may go to its customer now, each with its reason on record.
+  On for the tenants of `commercial-state/`.
+  - **Services** call `/internal/avora/v1/sales/`, each with its own service
+    account (as in `booking-events/`) and each route with a client list of its
+    own: `GET state` (`AVORA_COMMERCIAL_STATE_READERS`), `POST observations`
+    (`AVORA_COMMERCIAL_STATE_WRITERS`), `PUT promise`
+    (`AVORA_SALES_PROMISE_CLIENTS`), `POST assignments`
+    (`AVORA_SALES_ASSIGNMENT_CLIENTS`), `POST decisions`
+    (`AVORA_SALES_DECISION_CLIENTS`) and `POST decisions/{id}/outcome`
+    (`AVORA_SALES_OUTCOME_CLIENTS`).
+  - **By lead:** a sale is named by its lead, whose opportunity id follows
+    from the reference, so it can be asked about before its own event arrives.
+    A state still without a record after a week is erased.
+  - **Nothing is sent by default.** `AVORA_SALES_SENDING` lists
+    `<tenant>/<kind>` for each channel that may send; without its entry every
+    decision is `SUPPRESS kill_switch`. Turn it on before the sender starts to
+    ask, or its messages are refused for good.
+  - **Assignment:** one per sale and experiment, drawn from the lead and the
+    experiment, and never changed. `probability` is that of treatment in
+    either group. A lead that replaces an earlier one
+    (`predecessor_lead_ref`) takes over its assignment.
+  - **Experiments** are made with the command `avora:sales-experiment`:
+    `define` adds a version that enrols nobody, `enrol` and `pause` switch one.
+    The newest version is the one in use.
+  - **A decision** is made by the rules in `dispatch-policy.util.ts`, in their
+    order, under the lock of the state row, which a claim takes too: either
+    the claim stops the message, or the claim's answer names the message
+    (`messages_in_flight`). The same key gets the same answer. A `SEND` holds
+    for two minutes; after that, or after another outcome, the sender asks
+    again under a new key.
 - `provisioning/`: `PUT /internal/avora/v1/tenants/{tenant_id}`, the only
   way a workspace is created. It is idempotent per tenant, requires an
   `Idempotency-Key`, and is authenticated by a static token read from the

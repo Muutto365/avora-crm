@@ -1,6 +1,6 @@
 import { BookingEventsController } from 'src/engine/avora/booking-events/booking-events.controller';
-import { CommercialStateServiceController } from 'src/engine/avora/commercial-state/commercial-state-service.controller';
 import { AvoraProvisioningController } from 'src/engine/avora/provisioning/avora-provisioning.controller';
+import { SalesServiceController } from 'src/engine/avora/sales-decisions/sales-service.controller';
 import { ApplicationOAuthResolver } from 'src/engine/core-modules/application/application-oauth/application-oauth.resolver';
 import { AuthResolver } from 'src/engine/core-modules/auth/auth.resolver';
 import { FileController } from 'src/engine/core-modules/file/controllers/file.controller';
@@ -41,11 +41,18 @@ export const PUBLIC_ENDPOINT_ALLOWLIST: ReadonlyMap<
   // Booking events from listed services, each behind its own service
   // account token.
   [BookingEventsController, ['receive']],
-  // The commercial state of an opportunity, for listed services, each behind
+  // The state of a sale and the decisions on it, for listed services, each behind
   // its own service account token.
   [
-    CommercialStateServiceController,
-    ['readState', 'recordObservations', 'setPromise'],
+    SalesServiceController,
+    [
+      'readState',
+      'recordObservations',
+      'setPromise',
+      'assign',
+      'decide',
+      'recordOutcome',
+    ],
   ],
 ]);
 

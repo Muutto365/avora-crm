@@ -5,7 +5,7 @@ import { isUuid, parseOidcBearerConfig } from 'src/engine/avora/identity/oidc-be
 
 export class CommercialStateConfigError extends Error {}
 
-const parseList = (value: string | undefined): string[] =>
+export const parseList = (value: string | undefined): string[] =>
   (value ?? '')
     .split(',')
     .map((entry) => entry.trim())

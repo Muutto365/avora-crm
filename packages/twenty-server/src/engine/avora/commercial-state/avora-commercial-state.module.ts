@@ -5,12 +5,15 @@ import { AvoraOpportunityCommercialChangeEntity } from 'src/engine/avora/commerc
 import { AvoraOpportunityCommercialStateEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-state.entity';
 import { CommercialStateCleanupListener } from 'src/engine/avora/commercial-state/commercial-state-cleanup.listener';
 import { CommercialStatePersonController } from 'src/engine/avora/commercial-state/commercial-state-person.controller';
-import { CommercialStateServiceController } from 'src/engine/avora/commercial-state/commercial-state-service.controller';
 import { CommercialStateService } from 'src/engine/avora/commercial-state/commercial-state.service';
 import { CommercialStateSettings } from 'src/engine/avora/commercial-state/commercial-state.settings';
 import { CommercialStateStore } from 'src/engine/avora/commercial-state/commercial-state.store';
 import { CrmPersonGuard } from 'src/engine/avora/commercial-state/crm-person.guard';
 import { AvoraIdentityBindingEntity } from 'src/engine/avora/identity/avora-identity-binding.entity';
+import { SalesExperimentCommand } from 'src/engine/avora/sales-decisions/sales-experiment.command';
+import { SalesServiceController } from 'src/engine/avora/sales-decisions/sales-service.controller';
+import { SalesSettings } from 'src/engine/avora/sales-decisions/sales.settings';
+import { SalesStore } from 'src/engine/avora/sales-decisions/sales.store';
 import { TokenModule } from 'src/engine/core-modules/auth/token/token.module';
 import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
 
@@ -24,13 +27,16 @@ import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.ent
     ]),
     TokenModule,
   ],
-  controllers: [CommercialStateServiceController, CommercialStatePersonController],
+  controllers: [CommercialStatePersonController, SalesServiceController],
   providers: [
     CommercialStateCleanupListener,
     CommercialStateService,
     CommercialStateSettings,
     CommercialStateStore,
     CrmPersonGuard,
+    SalesExperimentCommand,
+    SalesSettings,
+    SalesStore,
   ],
   exports: [CommercialStateService],
 })

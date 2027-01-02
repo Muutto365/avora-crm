@@ -17,6 +17,8 @@ import {
   type OpportunityKey,
   VersionConflictError,
 } from 'src/engine/avora/commercial-state/commercial-state.store';
+import { AvoraSalesDecisionOutcomeEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision-outcome.entity';
+import { AvoraSalesDecisionEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision.entity';
 
 const CLAIMERS = Array.from({ length: 12 }, (_, index) => `person-${index}`);
 
@@ -80,6 +82,8 @@ describeWithDatabase('CommercialStateStore on Postgres', () => {
     database = await createTestDatabase([
       AvoraOpportunityCommercialChangeEntity,
       AvoraOpportunityCommercialStateEntity,
+      AvoraSalesDecisionEntity,
+      AvoraSalesDecisionOutcomeEntity,
     ]);
     await migrate(database.dataSource);
     store = new CommercialStateStore(database.dataSource);

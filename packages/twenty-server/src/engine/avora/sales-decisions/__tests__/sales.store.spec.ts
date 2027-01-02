@@ -1,0 +1,444 @@
+import { randomUUID } from 'crypto';
+
+import { type QueryRunner } from 'typeorm';
+
+import {
+  createTestDatabase,
+  describeWithDatabase,
+  migrate,
+  type TestDatabase,
+} from 'src/engine/avora/commercial-state/__tests__/commercial-state-database-for-spec';
+import {
+  observed,
+  TENANT,
+} from 'src/engine/avora/commercial-state/__tests__/commercial-state-fixtures-for-spec';
+import { AvoraOpportunityCommercialChangeEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-change.entity';
+import { AvoraOpportunityCommercialStateEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-state.entity';
+import { type LiveFields } from 'src/engine/avora/commercial-state/commercial-state-snapshot.util';
+import {
+  CommercialStateStore,
+  type OpportunityKey,
+} from 'src/engine/avora/commercial-state/commercial-state.store';
+import { AvoraSalesAssignmentEntity } from 'src/engine/avora/sales-decisions/avora-sales-assignment.entity';
+import { AvoraSalesDecisionOutcomeEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision-outcome.entity';
+import { AvoraSalesDecisionEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision.entity';
+import { AvoraSalesExperimentEntity } from 'src/engine/avora/sales-decisions/avora-sales-experiment.entity';
+import { DISPATCH_POLICY_VERSION } from 'src/engine/avora/sales-decisions/dispatch-policy.util';
+import { type DecisionRequest } from 'src/engine/avora/sales-decisions/sales-request.util';
+import { SalesStore } from 'src/engine/avora/sales-decisions/sales.store';
+
+const CALLS = 12;
+const HEAD_START_MILLISECONDS = 1000;
+const OPEN: LiveFields = {
+  stage: 'PRICE_SEEN',
+  ownerId: null,
+  isDeleted: false,
+  doNotContact: false,
+  isPartnerRequest: false,
+};
+const CONTEXT = {
+  tenantId: TENANT,
+  actor: 'system:keycloak/sender',
+  live: OPEN,
+  isSendingEnabled: true,
+};
+const MESSAGE_REF = `kyyhky:${TENANT}:message/0193a5b2-7c41-7d10-8e2f-4a5b6c7d8e9f`;
+
+describeWithDatabase('SalesStore on Postgres', () => {
+  let database: TestDatabase;
+  let store: SalesStore;
+  let states: CommercialStateStore;
+  let workspaceId: string;
+  const newKey = (): OpportunityKey => ({ workspaceId, opportunityId: randomUUID() });
+
+  const request = (
+    key: OpportunityKey,
+    overrides: Partial<DecisionRequest> = {},
+  ): DecisionRequest => ({
+    opportunityId: key.opportunityId,
+    kind: 'lead_followup_email',
+    idempotencyKey: randomUUID(),
+    policyVersion: DISPATCH_POLICY_VERSION,
+    occurredAt: new Date(),
+    expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    ...overrides,
+  });
+  const decide = (key: OpportunityKey, overrides: Partial<DecisionRequest> = {}) =>
+    store.decide(key, request(key, overrides), CONTEXT);
+
+  const define = async (isEnrolling = true, controlProbability = '0.2') => {
+    const version = await store.defineExperiment({
+      workspaceId,
+      key: 'scout_question',
+      messageKind: 'scout_sms',
+      controlProbability,
+      variants: ['price', 'open_point'],
+      policyVersion: 'routing.v1',
+    });
+
+    if (isEnrolling) {
+      await store.setEnrolling({ workspaceId, key: 'scout_question', version }, true);
+    }
+
+    return version;
+  };
+  const assign = (opportunityId: string, predecessorId: string | null = null) =>
+    store.assign(workspaceId, {
+      opportunityId,
+      predecessorId,
+      experimentKey: 'scout_question',
+      occurredAt: new Date(),
+    });
+  const count = async (entity: typeof AvoraSalesAssignmentEntity | typeof AvoraSalesDecisionEntity) =>
+    database.dataSource.getRepository(entity).countBy({ workspaceId });
+
+  // `start` is called while another transaction holds the row with a change
+  // not yet committed, and has time to go wrong before it is.
+  const whileHeld = async <TResult>(
+    key: OpportunityKey,
+    change: (holder: QueryRunner) => Promise<unknown>,
+    start: () => Promise<TResult>,
+  ): Promise<TResult> => {
+    const holder = database.dataSource.createQueryRunner();
+
+    await holder.startTransaction();
+    await holder.query(
+      `SELECT 1 FROM "core"."avoraOpportunityCommercialState"
+       WHERE "workspaceId" = $1 AND "opportunityId" = $2 FOR UPDATE`,
+      [key.workspaceId, key.opportunityId],
+    );
+    await change(holder);
+
+    const result = start();
+
+    await Promise.race([
+      result.catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, HEAD_START_MILLISECONDS)),
+    ]);
+    await holder.commitTransaction();
+    await holder.release();
+
+    return result;
+  };
+
+  beforeAll(async () => {
+    jest.useRealTimers();
+    database = await createTestDatabase([
+      AvoraOpportunityCommercialChangeEntity,
+      AvoraOpportunityCommercialStateEntity,
+      AvoraSalesAssignmentEntity,
+      AvoraSalesDecisionEntity,
+      AvoraSalesDecisionOutcomeEntity,
+      AvoraSalesExperimentEntity,
+    ]);
+    await migrate(database.dataSource);
+    store = new SalesStore(database.dataSource);
+    states = new CommercialStateStore(database.dataSource);
+  }, 60_000);
+
+  beforeEach(() => {
+    jest.useRealTimers();
+    workspaceId = randomUUID();
+  });
+
+  afterAll(async () => {
+    await database?.drop();
+  }, 60_000);
+
+  describe('a decision and a claim at the same moment', () => {
+    it('does not send to a customer whose claim came first', async () => {
+      const key = newKey();
+
+      await states.record(key, [observed('record_intent', 'interested', '09:00')]);
+
+      const decision = await whileHeld(
+        key,
+        (holder) =>
+          holder.query(
+            `UPDATE "core"."avoraOpportunityCommercialState"
+             SET "claimedBySubject" = 'person-1', "claimedAt" = now(), "version" = "version" + 1
+             WHERE "workspaceId" = $1 AND "opportunityId" = $2`,
+            [key.workspaceId, key.opportunityId],
+          ),
+        () => decide(key),
+      );
+
+      expect(decision).toMatchObject({
+        action: 'SUPPRESS',
+        reason: 'human_claimed',
+        stateVersion: '2',
+      });
+    }, 30_000);
+
+    it('tells the person of a message that was approved first', async () => {
+      const key = newKey();
+
+      await states.record(key, [observed('record_intent', 'interested', '09:00')]);
+
+      const id = randomUUID();
+      const { isHeldByCaller, messagesInFlight } = await whileHeld(
+        key,
+        (holder) =>
+          holder.query(
+            `INSERT INTO "core"."avoraSalesDecision" ("id", "workspaceId", "opportunityId",
+               "idempotencyKey", "kind", "action", "reason", "policyVersion", "stateVersion",
+               "digest", "actor", "occurredAt", "expiresAt")
+             VALUES ($1, $2, $3, 'first', 'scout_sms', 'SEND', 'eligible', 'v1', 1, $4,
+               'system:keycloak/sender', now(), now() + interval '2 minutes')`,
+            [id, key.workspaceId, key.opportunityId, 'a'.repeat(64)],
+          ),
+        () => states.claim(key, 'person-1'),
+      );
+
+      expect(isHeldByCaller).toBe(true);
+      expect(messagesInFlight).toMatchObject([{ decisionId: id, kind: 'scout_sms' }]);
+    }, 30_000);
+
+    it('never leaves a message that neither of them knows of', async () => {
+      const outcomes = new Set<string>();
+
+      for (let round = 0; round < 40; round++) {
+        const key = newKey();
+        const [decision, claim] = await Promise.all([decide(key), states.claim(key, 'person-1')]);
+
+        outcomes.add(decision.action);
+        expect(claim.messagesInFlight.map(({ decisionId }) => decisionId)).toEqual(
+          decision.action === 'SEND' ? [decision.id] : [],
+        );
+      }
+
+      expect([...outcomes].every((action) => ['SEND', 'SUPPRESS'].includes(action))).toBe(true);
+    }, 60_000);
+  });
+
+  describe('decide', () => {
+    it('answers the same to the same key, and never sends twice', async () => {
+      const key = newKey();
+      const same = request(key);
+      const answers = await Promise.all(
+        Array.from({ length: CALLS }, () => store.decide(key, same, CONTEXT)),
+      );
+
+      expect(new Set(answers.map(({ id }) => id)).size).toBe(1);
+      expect(answers[0].action).toBe('SEND');
+      expect(await count(AvoraSalesDecisionEntity)).toBe(1);
+
+      // Whatever has changed since.
+      await states.claim(key, 'person-1');
+      expect(await store.decide(key, same, CONTEXT)).toEqual(answers[0]);
+      expect(await decide(key)).toMatchObject({ action: 'SUPPRESS', reason: 'human_claimed' });
+    }, 30_000);
+
+    it('approves one of many asked under different keys at once', async () => {
+      const key = newKey();
+
+      await states.record(key, [observed('record_intent', 'interested', '09:00')]);
+
+      const answers = await Promise.all(Array.from({ length: CALLS }, () => decide(key)));
+
+      expect(answers.filter(({ action }) => action === 'SEND')).toHaveLength(1);
+      expect(
+        answers
+          .filter(({ action }) => action !== 'SEND')
+          .every(({ reason }) => reason === 'state_unavailable'),
+      ).toBe(true);
+    }, 30_000);
+
+    it('takes a key for one question only', async () => {
+      const key = newKey();
+      const { idempotencyKey } = await decide(key);
+
+      await expect(decide(newKey(), { idempotencyKey })).rejects.toMatchObject({ status: 409 });
+      await expect(decide(key, { idempotencyKey, kind: 'scout_sms' })).rejects.toMatchObject({
+        status: 409,
+      });
+    });
+
+    it('approves nothing while sending is off, and writes down why', async () => {
+      const key = newKey();
+
+      expect(
+        await store.decide(key, request(key), { ...CONTEXT, isSendingEnabled: false }),
+      ).toMatchObject({ action: 'SUPPRESS', reason: 'kill_switch' });
+      expect((await store.log(key)).decisions).toHaveLength(1);
+    });
+
+    it('keeps the email from an open lead whom a conversation resolved', async () => {
+      const key = newKey();
+
+      await states.record(key, [observed('record_outcome', 'resolved_no_reminder', '09:00')]);
+      expect(await decide(key)).toMatchObject({ action: 'SUPPRESS', reason: 'resolved' });
+    });
+
+    it('asks a first question only of the treatment group', async () => {
+      const unassigned = newKey();
+
+      await expect(decide(unassigned, { kind: 'scout_sms' })).rejects.toMatchObject({
+        message: 'not_in_treatment',
+      });
+
+      await define(true, '0.5');
+
+      const arms = new Set<string>();
+
+      while (arms.size < 2) {
+        const key = newKey();
+        const assignment = await assign(key.opportunityId);
+        const scout = decide(key, { kind: 'scout_sms' });
+
+        arms.add(assignment?.arm ?? 'none');
+
+        if (assignment?.arm === 'treatment') {
+          await expect(scout).resolves.toMatchObject({
+            action: 'SEND',
+            templateVariant: assignment.variant,
+          });
+        } else {
+          await expect(scout).rejects.toMatchObject({ message: 'not_in_treatment' });
+        }
+      }
+
+      expect([...arms].sort()).toEqual(['control', 'treatment']);
+    }, 30_000);
+  });
+
+  describe('recordOutcome', () => {
+    const outcome = (status: 'sent' | 'not_sent' | 'unknown') => ({
+      status,
+      messageRef: MESSAGE_REF,
+      occurredAt: new Date(),
+    });
+
+    it('sends nothing more once a message went, and may send again after one that did not', async () => {
+      const key = newKey();
+      const first = await decide(key);
+
+      expect(await store.recordOutcome(workspaceId, first.id, outcome('not_sent'))).toBe('recorded');
+
+      const second = await decide(key);
+
+      expect(second.action).toBe('SEND');
+      expect(await store.recordOutcome(workspaceId, second.id, outcome('unknown'))).toBe('recorded');
+      expect(await decide(key)).toMatchObject({ action: 'SUPPRESS', reason: 'state_unavailable' });
+      expect(await store.recordOutcome(workspaceId, second.id, outcome('sent'))).toBe('recorded');
+      expect(await store.recordOutcome(workspaceId, second.id, outcome('sent'))).toBe('duplicate');
+      expect(await decide(key)).toMatchObject({ action: 'SUPPRESS', reason: 'resolved' });
+      await expect(
+        store.recordOutcome(workspaceId, second.id, outcome('not_sent')),
+      ).rejects.toMatchObject({ message: 'outcome_conflict' });
+    });
+
+    it('knows no decision of another workspace, and no sending of what was refused', async () => {
+      const key = newKey();
+      const { id } = await decide(key);
+
+      await expect(store.recordOutcome(randomUUID(), id, outcome('sent'))).rejects.toMatchObject({
+        status: 404,
+      });
+
+      const claimed = newKey();
+
+      await states.claim(claimed, 'person-1');
+      await expect(
+        store.recordOutcome(workspaceId, (await decide(claimed)).id, outcome('sent')),
+      ).rejects.toMatchObject({ status: 409 });
+    });
+  });
+
+  describe('assign', () => {
+    it('writes nothing while nobody is enrolled', async () => {
+      const { opportunityId } = newKey();
+
+      expect(await assign(opportunityId)).toBeUndefined();
+      await define(false);
+      expect(await assign(opportunityId)).toBeUndefined();
+      expect(await count(AvoraSalesAssignmentEntity)).toBe(0);
+      expect((await states.read({ workspaceId, opportunityId })).state).toBeNull();
+    });
+
+    it('gives many first calls at once one assignment', async () => {
+      await define();
+
+      const { opportunityId } = newKey();
+      const answers = await Promise.all(
+        Array.from({ length: CALLS }, () => assign(opportunityId)),
+      );
+
+      expect(new Set(answers.map((assignment) => JSON.stringify(assignment))).size).toBe(1);
+      expect(await count(AvoraSalesAssignmentEntity)).toBe(1);
+    }, 30_000);
+
+    it('stands through a reopening, another version and the end of enrolment', async () => {
+      const version = await define();
+      const key = newKey();
+      const first = await assign(key.opportunityId);
+
+      await states.record(key, [
+        {
+          ...observed('record_intent', 'interested', '10:00'),
+          idempotencyKey: 'reopen:1',
+          kind: 'reopen',
+          code: null,
+        },
+      ]);
+      await define();
+      expect(await assign(key.opportunityId)).toEqual(first);
+      await store.setEnrolling({ workspaceId, key: 'scout_question', version: version + 1 }, false);
+      expect(await assign(key.opportunityId)).toEqual(first);
+      expect(await assign(randomUUID())).toBeUndefined();
+    });
+
+    it('stores the share of treatment for a control unit too', async () => {
+      await define();
+
+      for (;;) {
+        const assignment = await assign(randomUUID());
+
+        if (assignment?.arm === 'control') {
+          expect(assignment).toMatchObject({ probability: 0.8, variant: null });
+          break;
+        }
+      }
+    }, 30_000);
+
+    it('counts a move whose lead was made again as one', async () => {
+      await define();
+
+      const earlier = randomUUID();
+      const original = await assign(earlier);
+
+      await define(true, '0.9');
+
+      const later = randomUUID();
+
+      expect(await assign(later, earlier)).toMatchObject({
+        arm: original?.arm,
+        variant: original?.variant,
+        probability: original?.probability,
+        experimentVersion: 1,
+        inheritedFromId: original?.id,
+      });
+      // And so on, always naming the first.
+      expect(await assign(randomUUID(), later)).toMatchObject({ inheritedFromId: original?.id });
+    });
+
+    it('draws once for two leads of one move that come at the same time', async () => {
+      await define();
+
+      for (let round = 0; round < 20; round++) {
+        const earlier = randomUUID();
+        const [first, second] = await Promise.all([
+          assign(earlier),
+          assign(randomUUID(), earlier),
+        ]);
+
+        expect(first?.inheritedFromId).toBeNull();
+        expect(second).toMatchObject({
+          arm: first?.arm,
+          variant: first?.variant,
+          inheritedFromId: first?.id,
+        });
+      }
+    }, 30_000);
+  });
+});

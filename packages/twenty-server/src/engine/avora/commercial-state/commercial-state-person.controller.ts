@@ -35,6 +35,11 @@ import {
   CrmPersonGuard,
   type CrmPersonRequest,
 } from 'src/engine/avora/commercial-state/crm-person.guard';
+import {
+  assignmentResponse,
+  loggedDecisionResponse,
+} from 'src/engine/avora/sales-decisions/sales-response.util';
+import { SalesStore } from 'src/engine/avora/sales-decisions/sales.store';
 
 const claimedByOther = ({ subject, claimedAt }: Claim) =>
   new ConflictException({
@@ -51,6 +56,7 @@ export class CommercialStatePersonController {
   constructor(
     private readonly commercialState: CommercialStateService,
     private readonly settings: CommercialStateSettings,
+    private readonly salesStore: SalesStore,
   ) {}
 
   @Get('commercial-history')
@@ -61,6 +67,7 @@ export class CommercialStatePersonController {
     return answer(async () => {
       const { key, tenantId } = await this.caller(request, opportunityId, 'read');
       const { snapshot, changes } = await this.commercialState.snapshotWithHistory(tenantId, key);
+      const { assignments, decisions } = await this.salesStore.log(key);
       const activeIds = new Set(activeChanges(changes).map(({ id }) => id));
 
       return {
@@ -90,6 +97,8 @@ export class CommercialStatePersonController {
             supersedes_id: change.supersedesId,
             superseded: !activeIds.has(change.id),
           })),
+        assignments: assignments.map(assignmentResponse),
+        decisions: decisions.map(loggedDecisionResponse),
       };
     });
   }
@@ -99,13 +108,23 @@ export class CommercialStatePersonController {
   async claim(@Param('opportunityId') opportunityId: string, @Req() request: CrmPersonRequest) {
     return answer(async () => {
       const { key, tenantId, subject } = await this.caller(request, opportunityId, 'update');
-      const { isHeldByCaller, claim } = await this.commercialState.claim(key, subject);
+      const { isHeldByCaller, claim, messagesInFlight } = await this.commercialState.claim(
+        key,
+        subject,
+      );
 
       if (!isHeldByCaller) {
         throw claimedByOther(claim);
       }
 
-      return { state: await this.commercialState.snapshot(tenantId, key) };
+      return {
+        state: await this.commercialState.snapshot(tenantId, key),
+        messages_in_flight: messagesInFlight.map(({ decisionId, kind, expiresAt }) => ({
+          decision_id: decisionId,
+          kind,
+          expires_at: expiresAt.toISOString(),
+        })),
+      };
     });
   }
 

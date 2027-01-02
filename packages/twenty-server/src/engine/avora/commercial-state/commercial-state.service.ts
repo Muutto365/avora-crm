@@ -4,9 +4,11 @@ import { isDefined } from 'twenty-shared/utils';
 
 import { type LeadEvent } from 'src/engine/avora/booking-events/booking-event.util';
 import { type AvoraOpportunityCommercialChangeEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-change.entity';
+import { type AvoraOpportunityCommercialStateEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-state.entity';
 import {
   buildSnapshot,
   type LiveFields,
+  NO_RECORD,
 } from 'src/engine/avora/commercial-state/commercial-state-snapshot.util';
 import { CommercialStateSettings } from 'src/engine/avora/commercial-state/commercial-state.settings';
 import {
@@ -31,6 +33,10 @@ import { PersonWorkspaceEntity } from 'src/modules/person/standard-objects/perso
 // The opportunity does not exist in this workspace, or is in the trash where
 // that matters.
 export class OpportunityNotFoundError extends Error {}
+
+// A lead's own event arrives within minutes; a state still without a record
+// after this is one whose erasure was missed.
+const RECORD_WAIT_MILLISECONDS = 7 * 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class CommercialStateService {
@@ -57,10 +63,7 @@ export class CommercialStateService {
     const live = await this.readLive(key);
 
     if (!isDefined(live)) {
-      // Its erasure may have been missed: nothing outlives the opportunity.
-      if (isDefined(state)) {
-        await this.store.erase(key);
-      }
+      await this.eraseIfAbandoned(key, state);
 
       throw new OpportunityNotFoundError();
     }
@@ -69,6 +72,40 @@ export class CommercialStateService {
       snapshot: buildSnapshot(tenantId, key.opportunityId, live, state, changes),
       changes,
     };
+  }
+
+  // By its lead, which may be asked about before its record is here: then the
+  // fields of the record are not known.
+  async snapshotOfLead(tenantId: string, key: OpportunityKey): Promise<CommercialStateSnapshot> {
+    const { state, changes } = await this.store.read(key);
+    const live = await this.readLive(key);
+
+    if (!isDefined(live) && (await this.eraseIfAbandoned(key, state))) {
+      return buildSnapshot(tenantId, key.opportunityId, NO_RECORD, null, []);
+    }
+
+    return buildSnapshot(tenantId, key.opportunityId, live ?? NO_RECORD, state, changes);
+  }
+
+  async writeToLead<TResult>(
+    key: OpportunityKey,
+    write: (live: LiveFields) => Promise<TResult>,
+  ): Promise<TResult> {
+    const live = await this.readLive(key);
+    const result = await write(live ?? NO_RECORD);
+
+    if (isDefined(live)) {
+      await this.assertNotErasedMeanwhile(key);
+    }
+
+    return result;
+  }
+
+  async recordOfLead(
+    key: OpportunityKey,
+    changes: readonly CommercialChange[],
+  ): Promise<ChangeOutcome[]> {
+    return this.writeToLead(key, () => this.store.record(key, changes));
   }
 
   // Also on a trashed opportunity: what the customer said still holds if it is
@@ -168,14 +205,34 @@ export class CommercialStateService {
 
     const result = await write();
 
-    // Destroyed meanwhile, its erasure may have run before this write.
+    await this.assertNotErasedMeanwhile(key);
+
+    return result;
+  }
+
+  // Destroyed during a write, its erasure may have run before it.
+  private async assertNotErasedMeanwhile(key: OpportunityKey): Promise<void> {
     if (!isDefined(await this.readLive(key))) {
       await this.store.erase(key);
 
       throw new OpportunityNotFoundError();
     }
+  }
 
-    return result;
+  private async eraseIfAbandoned(
+    key: OpportunityKey,
+    state: AvoraOpportunityCommercialStateEntity | null,
+  ): Promise<boolean> {
+    if (
+      !isDefined(state) ||
+      state.createdAt.getTime() > Date.now() - RECORD_WAIT_MILLISECONDS
+    ) {
+      return false;
+    }
+
+    await this.store.erase(key);
+
+    return true;
   }
 
   private async writeToVisible<TResult>(
@@ -215,6 +272,8 @@ export class CommercialStateService {
         ownerId: opportunity.ownerId ?? null,
         isDeleted: isDefined(opportunity.deletedAt),
         doNotContact: typeof mark === 'boolean' ? mark : null,
+        isPartnerRequest:
+          isDefined(opportunity.companyId) && !isDefined(opportunity.pointOfContactId),
       };
     }, buildSystemAuthContext(workspaceId));
   }

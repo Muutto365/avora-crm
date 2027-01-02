@@ -122,8 +122,38 @@ describe('CommercialStateService', () => {
   it('erases what it finds of an opportunity that is gone', async () => {
     const { service, store } = setUp({ opportunity: null });
 
-    store.read.mockResolvedValue({ state: { version: '3' }, changes: [] });
+    store.read.mockResolvedValue({
+      state: { version: '3', createdAt: new Date('2026-01-01T00:00:00Z') },
+      changes: [],
+    });
     await expect(service.snapshot(TENANT, KEY)).rejects.toBeInstanceOf(OpportunityNotFoundError);
+    expect(store.erase).toHaveBeenCalledWith(KEY);
+  });
+
+  it('answers for a lead whose record is still on its way, and keeps what is known', async () => {
+    const { service, store } = setUp({ opportunity: null });
+
+    store.read.mockResolvedValue({
+      state: { version: '3', createdAt: new Date() },
+      changes: [],
+    });
+    await expect(service.snapshotOfLead(TENANT, KEY)).resolves.toMatchObject({
+      version: 3,
+      stage: null,
+      do_not_contact: null,
+    });
+    await expect(service.recordOfLead(KEY, [])).resolves.toBeDefined();
+    expect(store.record).toHaveBeenCalled();
+    expect(store.erase).not.toHaveBeenCalled();
+  });
+
+  it('does not bring back a lead that is erased while it is written to', async () => {
+    const { service, store, findOpportunity } = setUp();
+
+    findOpportunity.mockResolvedValueOnce(OPPORTUNITY).mockResolvedValueOnce(null);
+    await expect(service.writeToLead(KEY, async () => 'written')).rejects.toBeInstanceOf(
+      OpportunityNotFoundError,
+    );
     expect(store.erase).toHaveBeenCalledWith(KEY);
   });
 
