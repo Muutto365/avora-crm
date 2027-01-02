@@ -220,6 +220,7 @@ describe('lead events', () => {
       event: {
         id: '0193a5b2-7c41-7d10-8e2f-4a5b6c7d8e9f',
         name: 'agreement_opened',
+        isPartnerRequest: false,
         lead: {
           reference: LEAD,
           tenantId: TENANT,
@@ -357,10 +358,10 @@ describe('partner move request events', () => {
   const lead = `booking:${TENANT}:lead/moving/7c2e9a10-4b3d-4f6e-9a1b-2c3d4e5f6a7b`;
   const companyId = '5b1f0c7e-2a3d-4e5f-8a9b-0c1d2e3f4a5b';
   const customer = `crm:${TENANT}:company/${companyId}`;
-  const parse = (data: Record<string, unknown>) =>
+  const parse = (data: Record<string, unknown>, name = 'partner_requested') =>
     parseBookingEvent(
       event({
-        type: 'com.example.booking.lead.partner_requested',
+        type: `com.example.booking.lead.${name}`,
         subject: lead,
         data: {
           lead,
@@ -380,8 +381,22 @@ describe('partner move request events', () => {
       kind: 'lead',
       event: {
         name: 'partner_requested',
+        isPartnerRequest: true,
         customer: { reference: customer, tenantId: TENANT, companyId },
       },
+    });
+  });
+
+  it('know any other event of such a request by its flag, read strictly', () => {
+    const closed = (partner_request: unknown) =>
+      parse({ partner_request, outcome: 'lost' }, 'closed');
+
+    expect(closed(true)).toMatchObject({ event: { name: 'closed', isPartnerRequest: true } });
+    expect(closed(false)).toMatchObject({ event: { isPartnerRequest: false } });
+    expect(closed(undefined)).toMatchObject({ event: { isPartnerRequest: false } });
+    expect(closed('true')).toEqual({ kind: 'invalid', reason: 'partner_request' });
+    expect(parse({ customer, partner_request: false })).toMatchObject({
+      event: { isPartnerRequest: true },
     });
   });
 

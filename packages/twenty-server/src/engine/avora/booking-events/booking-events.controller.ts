@@ -39,16 +39,14 @@ import {
 import {
   type BookingViewClient,
   BookingViewClients,
-  type LeadViewResult,
   parseBookingViewClients,
-  partnerViewFromEvent,
-  withoutRecipient,
 } from 'src/engine/avora/booking-events/booking-view.client';
 import {
   parseEventProducers,
   ServiceTokenVerifier,
 } from 'src/engine/avora/booking-events/service-token.verifier';
 import { parseOidcBearerConfig } from 'src/engine/avora/identity/oidc-bearer.config';
+import { parseTenantList } from 'src/engine/avora/identity/tenant-list.util';
 import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
 import { PublicEndpointGuard } from 'src/engine/guards/public-endpoint.guard';
 
@@ -70,6 +68,14 @@ export class BookingEventsSettings {
   // Optional: without it, lead events are acknowledged and dropped.
   readonly leadTypePrefix: string | undefined =
     readBookingLeadEventTypePrefix(process.env);
+  private readonly partnerRequestTenants = parseTenantList(
+    process.env,
+    'AVORA_PARTNER_REQUEST_TENANTS',
+  );
+
+  takesPartnerRequestsOf(tenantId: string): boolean {
+    return this.partnerRequestTenants.has(tenantId);
+  }
 
   constructor() {
     if (isDefined(this.typePrefix)) {
@@ -268,7 +274,10 @@ export class BookingEventsController {
     let result: BookingWriteResult;
 
     try {
-      result = await this.writer.write(workspaceId, event, view.view);
+      result = await this.writer.write(workspaceId, event, {
+        ...view.view,
+        customer: this.settings.takesPartnerRequestsOf(tenantId) ? view.view.customer : null,
+      });
     } catch (error) {
       this.logger.error(
         `Booking event ${event.id} not written: ${error instanceof Error ? error.name : 'error'}`,
@@ -324,51 +333,13 @@ export class BookingEventsController {
     return { viewClient, workspaceId: workspace.id };
   }
 
-  // The lead's view. A partner's request may have none: its event then says
-  // enough to write it, and to close it once it was written here.
-  private async readLeadView(
-    event: LeadEvent,
-    viewClient: BookingViewClient,
-    workspaceId: string,
-  ): Promise<LeadViewResult> {
-    const result = await viewClient.readLead(event.lead.module, event.lead.leadId);
+  private ignorePartnerRequest(event: LeadEvent, response: Response) {
+    this.logger.log(
+      `Lead event ${event.id} (${event.name}) ignored: this tenant's partner requests are not taken`,
+    );
+    response.status(202);
 
-    if (result.ok) {
-      // By the event alone it is a partner's, whatever the view calls it.
-      return isDefined(event.customer)
-        ? {
-            ok: true,
-            view: withoutRecipient.lead(
-              result.view,
-              result.view.customer ?? event.customer.reference,
-            ),
-          }
-        : result;
-    }
-
-    if (result.retryable || result.code !== 'lead_not_found') {
-      return result;
-    }
-
-    if (isDefined(event.customer)) {
-      return { ok: true, view: partnerViewFromEvent(event, 'open', event.customer.reference) };
-    }
-
-    if (event.name !== 'closed') {
-      return result;
-    }
-
-    let customer: string | undefined;
-
-    try {
-      customer = await this.writer.partnerCustomerOfLead(workspaceId, event.lead.reference);
-    } catch {
-      return { ok: false, retryable: true, reason: 'the lead could not be looked up' };
-    }
-
-    return isDefined(customer)
-      ? { ok: true, view: partnerViewFromEvent(event, 'closed', customer) }
-      : result;
+    return { status: 'ignored' };
   }
 
   private async receiveLead(
@@ -377,7 +348,13 @@ export class BookingEventsController {
     workspaceId: string,
     response: Response,
   ) {
-    const view = await this.readLeadView(event, viewClient, workspaceId);
+    const takesPartnerRequests = this.settings.takesPartnerRequestsOf(event.lead.tenantId);
+
+    if (event.isPartnerRequest && !takesPartnerRequests) {
+      return this.ignorePartnerRequest(event, response);
+    }
+
+    const view = await viewClient.readLead(event.lead.module, event.lead.leadId);
 
     // Not every kind of lead has a view: closing one that has none is nothing
     // to act on, not a failed delivery.
@@ -404,7 +381,9 @@ export class BookingEventsController {
     if (!view.ok) {
       this.logger.warn(`Lead view not read for event ${event.id}: ${view.reason}`);
 
-      if (view.retryable) {
+      // The booking service stored the request with its event, so one it does
+      // not find is one it cannot show yet.
+      if (view.retryable || (event.isPartnerRequest && view.code === 'lead_not_found')) {
         throw new ServiceUnavailableException();
       }
 
@@ -413,6 +392,10 @@ export class BookingEventsController {
 
     if (view.view.lead !== event.lead.reference) {
       throw new UnprocessableEntityException('lead_mismatch');
+    }
+
+    if (view.view.kind === 'partner_request' && !takesPartnerRequests) {
+      return this.ignorePartnerRequest(event, response);
     }
 
     if (

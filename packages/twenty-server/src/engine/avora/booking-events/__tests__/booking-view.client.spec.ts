@@ -449,9 +449,15 @@ describe('leads', () => {
       contact: { email: null },
     });
     expect(parseLeadView(leadBody({ ...partner, customer: 'Testi Oy' }))).toBeUndefined();
+    expect(parseLeadView(leadBody({ partner_request: true }))).toMatchObject({
+      kind: 'partner_request',
+      contact: { email: null },
+    });
+    expect(parseLeadView(leadBody({ partner_request: false }))?.contact.email).toBe('testi@example.test');
+    expect(parseLeadView(leadBody({ partner_request: 'yes' }))).toBeUndefined();
   });
 
-  it('reads a partner’s booking without the person moved', () => {
+  it('reads whose booking it is, when the customer is a partner', () => {
     const customer = 'crm:1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d:company/5b1f0c7e-2a3d-4e5f-8a9b-0c1d2e3f4a5b';
     const bookingBody = (value?: unknown) => ({
       booking: 'booking:x:booking/moving/1',
@@ -460,11 +466,8 @@ describe('leads', () => {
       ...(value === undefined ? {} : { customer: value }),
     });
 
-    expect(parseBookingView(bookingBody(customer))).toMatchObject({
-      customer,
-      contact: { name: null, email: null, phone: null, phone_as_typed: null },
-    });
-    expect(parseBookingView(bookingBody())?.contact.email).toBe('testi@example.test');
+    expect(parseBookingView(bookingBody(customer))?.customer).toBe(customer);
+    expect(parseBookingView(bookingBody())?.customer).toBeNull();
     expect(parseBookingView(bookingBody('Testi Oy'))).toBeUndefined();
   });
 

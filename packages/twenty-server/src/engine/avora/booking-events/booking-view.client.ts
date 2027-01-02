@@ -6,7 +6,6 @@ import {
   type BookingModule,
   INVISIBLE_CHARACTERS,
   isUuid,
-  type LeadEvent,
   parseCompanyReference,
   parseLeadReference,
 } from 'src/engine/avora/booking-events/booking-event.util';
@@ -362,14 +361,13 @@ export const isCalendarDate = (value: unknown): value is string => {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 };
 
-// The person a partner has moved is not our customer. Who they are stops here,
-// before anything that writes could take them for the contact.
+// The person a partner has moved is not our customer. Who they are is dropped
+// before anything is written that could take them for the contact.
 const NO_CONTACT = { name: null, email: null, phone: null };
 
 export const withoutRecipient = {
-  booking: (view: BookingView, customer: string): BookingView => ({
+  booking: (view: BookingView): BookingView => ({
     ...view,
-    customer,
     contact: { ...NO_CONTACT, phone_as_typed: null },
   }),
   lead: (view: LeadView, customer: string | null): LeadView => ({
@@ -380,33 +378,6 @@ export const withoutRecipient = {
     marketing_consent: null,
   }),
 };
-
-// What an event alone says of a partner's request, for a booking service that
-// has no view of one.
-export const partnerViewFromEvent = (
-  event: LeadEvent,
-  status: LeadView['status'],
-  customer: string,
-): LeadView => ({
-  lead: event.lead.reference,
-  kind: 'partner_request',
-  module: event.lead.module,
-  status,
-  booking: null,
-  contact: NO_CONTACT,
-  move_date: null,
-  quoted_price: null,
-  route: null,
-  size: null,
-  has_additional_details: null,
-  open_count: null,
-  marketing_consent: null,
-  company: null,
-  price_range: null,
-  inspection: null,
-  closing: null,
-  customer,
-});
 
 // undefined: the view is malformed.
 export const parseBookingView = (body: unknown): BookingView | undefined => {
@@ -445,7 +416,7 @@ export const parseBookingView = (body: unknown): BookingView | undefined => {
   const price = isRecord(body.quoted_price) ? body.quoted_price : undefined;
   const route = isRecord(body.route) ? body.route : undefined;
 
-  const view: BookingView = {
+  return {
     booking: body.booking,
     module: body.module,
     status: stringOrNull(body.status),
@@ -479,9 +450,8 @@ export const parseBookingView = (body: unknown): BookingView | undefined => {
     cancellation_reason: stringOrNull(body.cancellation_reason),
     admin_url: stringOrNull(body.admin_url),
     lead: lead?.reference ?? null,
+    customer: customer?.reference ?? null,
   };
-
-  return customer === undefined ? view : withoutRecipient.booking(view, customer.reference);
 };
 
 const priceOrNull = (value: unknown) =>
@@ -552,7 +522,12 @@ export const parseLeadView = (body: unknown): LeadView | undefined => {
     return undefined;
   }
 
-  const isPartnerRequest = body.kind === 'partner_request';
+  // The flag is read strictly, as in the event.
+  if (isDefined(body.partner_request) && typeof body.partner_request !== 'boolean') {
+    return undefined;
+  }
+
+  const isPartnerRequest = body.kind === 'partner_request' || body.partner_request === true;
   const hasCustomer = isPartnerRequest && isDefined(body.customer);
   const customer = hasCustomer ? parseCompanyReference(body.customer) : undefined;
 

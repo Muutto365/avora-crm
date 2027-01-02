@@ -23,7 +23,10 @@ import {
   type LeadView,
 } from 'src/engine/avora/booking-events/booking-view.client';
 import { newestStageMarker } from 'src/engine/avora/booking-events/booking-stage-marker.util';
-import { type SalesFieldsService } from 'src/engine/avora/provisioning/sales-fields.service';
+import {
+  PARTNER_REQUEST_FIELDS,
+  type SalesFieldsService,
+} from 'src/engine/avora/provisioning/sales-fields.service';
 import { type WorkspaceOrmManager } from 'src/engine/twenty-orm/workspace-orm.manager';
 import { CompanyWorkspaceEntity } from 'src/modules/company/standard-objects/company.workspace-entity';
 import { NoteTargetWorkspaceEntity } from 'src/modules/note/standard-objects/note-target.workspace-entity';
@@ -52,6 +55,7 @@ const leadEvent = (
     module: 'moving',
     leadId: '3f0c7a52-9d1e-4b6a-8c2f-5e7d9a1b4c30',
   },
+  isPartnerRequest: name === 'partner_requested',
   occurredAt: '2026-12-14T09:00:00Z',
   actor: 'system:booking/funnel',
 });
@@ -255,7 +259,7 @@ const setUp = () => {
       },
     ),
   };
-  const salesFields = { ensureForWorkspace: jest.fn() };
+  const salesFields = { ensureForWorkspace: jest.fn<Promise<void>, unknown[]>() };
   const writer = new BookingCrmWriterService(
     manager as unknown as WorkspaceOrmManager,
     salesFields as unknown as SalesFieldsService,
@@ -1572,12 +1576,41 @@ describe('BookingCrmWriterService and partner move requests', () => {
     ...leadEvent('closed', id),
     outcome: 'lost',
   });
-  const setUpPartner = (company: Record<string, unknown> | null = { id: COMPANY_ID, name: 'Kumppani Oy' }) => {
+  const setUpPartner = (
+    company: Record<string, unknown> | null = { id: COMPANY_ID, name: 'Kumppani Oy' },
+    fieldType = 'BOOLEAN',
+  ) => {
     const context = setUp();
+    let fields: Record<string, unknown> = {};
 
     context.repository(CompanyWorkspaceEntity).findOne.mockImplementation(
       async ({ where }: { where: { id: string } }) => (where.id === COMPANY_ID ? company : null),
     );
+    Object.assign(context.repository(OpportunityWorkspaceEntity), {
+      internalContext: {
+        objectIdByNameSingular: { opportunity: 'opportunity-object' },
+        flatObjectMetadataMaps: {
+          byUniversalIdentifier: {
+            opportunity: { id: 'opportunity-object', fieldIds: ['partner-field'] },
+          },
+          universalIdentifierById: { 'opportunity-object': 'opportunity' },
+          universalIdentifiersByApplicationId: {},
+        },
+        get flatFieldMetadataMaps() {
+          return {
+            byUniversalIdentifier: fields,
+            universalIdentifierById: { 'partner-field': 'partner' },
+            universalIdentifiersByApplicationId: {},
+          };
+        },
+      },
+    });
+    // The workspace has the field once it was asked for.
+    context.salesFields.ensureForWorkspace.mockImplementation(async (_, wanted) => {
+      if (wanted === PARTNER_REQUEST_FIELDS) {
+        fields = { partner: { id: 'partner-field', name: 'partnerRequest', type: fieldType } };
+      }
+    });
 
     return context;
   };
@@ -1599,6 +1632,7 @@ describe('BookingCrmWriterService and partner move requests', () => {
       name: 'Moving – 2027-03-01 – Kumppani Oy',
       companyId: COMPANY_ID,
       stage: 'MANUAL_REVIEW',
+      partnerRequest: true,
     });
     expect(record).not.toHaveProperty('pointOfContactId');
     expectNobodyNew(context);
@@ -1651,7 +1685,9 @@ describe('BookingCrmWriterService and partner move requests', () => {
     const context = setUpPartner();
 
     await context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
-    // A booking service that does not say who the customer is.
+    // People clear the timeline and link somebody of the partner's; the
+    // booking service does not say who the customer is.
+    context.storedNotes.clear();
     await context.writer.write(
       WORKSPACE_ID,
       bookingEvent('created'),
@@ -1666,6 +1702,59 @@ describe('BookingCrmWriterService and partner move requests', () => {
     expect(context.records.get(LEAD_OPPORTUNITY_ID)).not.toHaveProperty('pointOfContactId');
     expectNobodyNew(context);
     expect(JSON.stringify([...context.storedNotes.values()])).not.toMatch(/asiakas@|040 123/);
+  });
+
+  it('takes what an ordinary view says of a stored request for a partner’s', async () => {
+    const context = setUpPartner();
+
+    await context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+    await context.writer.writeLead(WORKSPACE_ID, declined(), makeLeadView({ status: 'closed', closing: null }));
+    expectNobodyNew(context);
+    expect(context.records.get(LEAD_OPPORTUNITY_ID)?.stage).toBe('LOST');
+  });
+
+  it('keeps the person moved out of the booking’s own opportunity when the request’s was trashed', async () => {
+    const context = setUpPartner();
+
+    await context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView());
+    context.records.set(LEAD_OPPORTUNITY_ID, {
+      ...context.records.get(LEAD_OPPORTUNITY_ID),
+      deletedAt: new Date(),
+    });
+    await context.writer.write(WORKSPACE_ID, bookingEvent('created'), makeView({ lead: LEAD_REFERENCE }));
+    expect(context.stored.record).toMatchObject({ partnerRequest: true });
+    expectNobodyNew(context);
+  });
+
+  it('writes nothing while the fact has no field to be stored in', async () => {
+    const context = setUpPartner(undefined, 'TEXT');
+
+    await expect(
+      context.writer.writeLead(WORKSPACE_ID, leadEvent('partner_requested'), partnerView()),
+    ).rejects.toThrow('partnerRequest is TEXT');
+    expect(context.records.size).toBe(0);
+  });
+
+  it('links no company by another tenant’s reference', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const context = setUpPartner();
+
+    await context.writer.write(
+      WORKSPACE_ID,
+      bookingEvent('created'),
+      makeView({ customer: CUSTOMER.replace(TENANT, '7a8b9c0d-1e2f-4a3b-9c5d-6e7f8a9b0c1d') }),
+    );
+    expect(context.stored.record).toMatchObject({ partnerRequest: true });
+    expect(context.stored.record).not.toHaveProperty('companyId');
+    warn.mockRestore();
+  });
+
+  it('stores nothing of the kind for anybody else', async () => {
+    const { writer, records, salesFields } = setUpPartner();
+
+    await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
+    expect(records.get(LEAD_OPPORTUNITY_ID)).not.toHaveProperty('partnerRequest');
+    expect(salesFields.ensureForWorkspace).not.toHaveBeenCalled();
   });
 
   it('knows a partner’s booking by its customer when no lead was written', async () => {
@@ -1698,20 +1787,6 @@ describe('BookingCrmWriterService and partner move requests', () => {
     );
     expect(context.repository(PersonWorkspaceEntity).update).not.toHaveBeenCalled();
   });
-
-  it('tells a partner’s lead from any other by what was written', async () => {
-    const { writer } = setUpPartner();
-
-    await expect(writer.partnerCustomerOfLead(WORKSPACE_ID, LEAD_REFERENCE)).resolves.toBeUndefined();
-    await writer.writeLead(WORKSPACE_ID, leadEvent(), makeLeadView());
-    await expect(writer.partnerCustomerOfLead(WORKSPACE_ID, LEAD_REFERENCE)).resolves.toBeUndefined();
-    await writer.writeLead(
-      WORKSPACE_ID,
-      leadEvent('partner_requested', '0193a5b2-0000-7000-8000-000000000042'),
-      partnerView(),
-    );
-    await expect(writer.partnerCustomerOfLead(WORKSPACE_ID, LEAD_REFERENCE)).resolves.toBe(CUSTOMER);
-  });
 });
 
 describe('BookingCrmWriterService and business removal requests', () => {
@@ -1726,6 +1801,7 @@ describe('BookingCrmWriterService and business removal requests', () => {
       module: 'removal',
       leadId: '7c2e9a10-4b3d-4f6e-9a1b-2c3d4e5f6a7b',
     },
+    isPartnerRequest: false,
     occurredAt: '2026-12-16T09:00:00Z',
     actor: 'system:booking/funnel',
   });

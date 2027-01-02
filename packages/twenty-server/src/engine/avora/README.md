@@ -93,14 +93,19 @@ Directories:
       customer, when people made somebody else the contact), when the closing
       says the customer asked for it; the closing note says so. It is only ever
       set here, once per closing: a person clears it.
-  - **A partner's request** (`partner_requested`, kind `partner_request`): the
-    customer is the partner company the event names by its CRM reference. The
-    opportunity goes on that company, found by id only; if it is gone, the
-    note says so and no company is made. It waits in `MANUAL_REVIEW`, and a
-    decline closes it as lost. The person moved is not the customer: who they
-    are is dropped when the view is read, also from the booking it becomes, so
-    no contact is made of them. While the booking service has no view of
-    these leads, the request and its decline are written from their events.
+  - **A partner's request** is taken for the tenants in
+    `AVORA_PARTNER_REQUEST_TENANTS` (comma-separated; empty: none, and its
+    events get 202). It is told by `lead.partner_requested`, by
+    `partner_request` in a lead's event or view, by the view's kind, or by
+    `customer` in a booking's view: the partner company, by its CRM
+    reference. The opportunity goes on that company, found by id only; if it
+    is gone, the note says so and no company is made. It waits in
+    `MANUAL_REVIEW`, and a decline closes it as lost. The person moved is not
+    the customer: who they are is dropped before anything is written, so no
+    contact is made of them. That it is a partner's is stored in the
+    opportunity's field `partnerRequest`, added with the first request, and
+    later events go by it whatever they or people's own edits say. A request
+    the booking service cannot show yet gets 503.
   - **Known limit:** two events of one booking processed at the same time
     read the booking's view separately, so the later write may carry the
     earlier view. The next status change corrects it.

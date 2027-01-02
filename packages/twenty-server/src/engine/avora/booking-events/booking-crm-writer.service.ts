@@ -46,6 +46,8 @@ import {
   withoutRecipient,
 } from 'src/engine/avora/booking-events/booking-view.client';
 import {
+  OPPORTUNITY_PARTNER_REQUEST_FIELD,
+  PARTNER_REQUEST_FIELDS,
   PERSON_DO_NOT_CONTACT_FIELD,
   SalesFieldsService,
 } from 'src/engine/avora/provisioning/sales-fields.service';
@@ -198,11 +200,7 @@ export const curatedFieldsToWrite = (
   return fields;
 };
 
-// The line that names a partner's company, and by which a later event knows
-// that the lead is a partner's.
 const CUSTOMER_LABEL = 'Contracting customer';
-const CUSTOMER_PATTERN = new RegExp(`^${CUSTOMER_LABEL}: (\\S+)$`, 'm');
-
 const PARTNER_NOT_FOUND_LINE =
   'The partner company is not in the CRM any more: link the right one by hand.';
 
@@ -451,6 +449,9 @@ type StageChange = { stage?: string; line?: string };
 
 type PartnerCompany = { id: string; name: string | null };
 
+export const isPartnerOpportunity = (opportunity: object | null): boolean =>
+  (opportunity as Record<string, unknown> | null)?.[OPPORTUNITY_PARTNER_REQUEST_FIELD] === true;
+
 // What one event writes to one opportunity.
 type OpportunityWrite = {
   opportunityId: string;
@@ -462,8 +463,8 @@ type OpportunityWrite = {
   // The business that asked, for a business request: its contact and its
   // opportunity belong to a company record.
   company?: LeadView['company'];
-  // A partner's company, which the CRM has: null when it is gone. Set, nobody
-  // is made a contact.
+  // A partner's company, which the CRM has: null when it is gone or not named.
+  // Set, nobody is made a contact.
   partner?: PartnerCompany | null;
   // undefined: this event leaves the stage alone.
   stage: string | undefined;
@@ -499,6 +500,11 @@ export class BookingCrmWriterService {
     event: BookingEvent,
     view: BookingView,
   ): Promise<BookingWriteResult> {
+    // Before the workspace context, which reads the fields once.
+    if (isDefined(view.customer)) {
+      await this.salesFieldsService.ensureForWorkspace(workspaceId, PARTNER_REQUEST_FIELDS);
+    }
+
     return this.workspaceOrmManager.executeInWorkspaceContext(
       async () => this.writeInWorkspace(event, view),
       buildSystemAuthContext(workspaceId),
@@ -515,6 +521,10 @@ export class BookingCrmWriterService {
     // context, which reads the fields once.
     if (event.name === 'closed' && view.closing?.do_not_contact === true) {
       await this.salesFieldsService.ensureForWorkspace(workspaceId);
+    }
+
+    if (event.isPartnerRequest || view.kind === 'partner_request') {
+      await this.salesFieldsService.ensureForWorkspace(workspaceId, PARTNER_REQUEST_FIELDS);
     }
 
     return this.workspaceOrmManager.executeInWorkspaceContext(
@@ -567,26 +577,15 @@ export class BookingCrmWriterService {
       : leadOpportunityId;
   }
 
-  // Whose request a lead is, when it is a partner's that was written here.
-  async partnerCustomerOfLead(
-    workspaceId: string,
-    leadReference: string,
-  ): Promise<string | undefined> {
-    return this.workspaceOrmManager.executeInWorkspaceContext(
-      async () => this.findPartnerCustomer(leadReference),
-      buildSystemAuthContext(workspaceId),
-    );
-  }
+  // By what was stored when it was written here, also on one in the trash.
+  private async isStoredAsPartnerRequest(opportunityIds: string[]): Promise<boolean> {
+    for (const id of new Set(opportunityIds)) {
+      if (isPartnerOpportunity(await this.findOpportunity(id))) {
+        return true;
+      }
+    }
 
-  private async findPartnerCustomer(leadReference: string): Promise<string | undefined> {
-    const notes = await this.notesOf(opportunityIdForLead(leadReference));
-    const markdown = notes.find(
-      ({ title }) => title === NOTE_TITLE_FOR_LEAD_EVENT.partner_requested,
-    )?.markdown;
-    const customer =
-      typeof markdown === 'string' ? CUSTOMER_PATTERN.exec(markdown)?.[1] : undefined;
-
-    return parseCompanyReference(customer)?.reference;
+    return false;
   }
 
   // By its id only, and never made: a partner's company is set up by people.
@@ -595,13 +594,18 @@ export class BookingCrmWriterService {
     tenantId: string,
   ): Promise<PartnerCompany | null> {
     const reference = parseCompanyReference(customer);
+
+    if (!isDefined(reference)) {
+      return null;
+    }
+
     const company =
-      reference?.tenantId === tenantId
+      reference.tenantId === tenantId
         ? await this.companies().findOne({ where: { id: reference.companyId } })
         : null;
 
     if (!isDefined(company)) {
-      this.logger.warn(`Partner company ${reference?.companyId ?? '(none)'} is not in the CRM`);
+      this.logger.warn(`Partner company ${reference.companyId} is not in the CRM`);
 
       return null;
     }
@@ -613,14 +617,16 @@ export class BookingCrmWriterService {
     event: BookingEvent,
     bookingView: BookingView,
   ): Promise<BookingWriteResult> {
-    const customer =
-      bookingView.customer ??
-      (isDefined(bookingView.lead) ? await this.findPartnerCustomer(bookingView.lead) : undefined);
-    const view = isDefined(customer)
-      ? withoutRecipient.booking(bookingView, customer)
-      : bookingView;
-    const partner = isDefined(customer)
-      ? await this.findPartnerCompany(customer, event.booking.tenantId)
+    const opportunityId = await this.opportunityForBooking(event, bookingView);
+    const isPartnerRequest =
+      isDefined(bookingView.customer) ||
+      (await this.isStoredAsPartnerRequest([
+        opportunityId,
+        ...(isDefined(bookingView.lead) ? [opportunityIdForLead(bookingView.lead)] : []),
+      ]));
+    const view = isPartnerRequest ? withoutRecipient.booking(bookingView) : bookingView;
+    const partner = isPartnerRequest
+      ? await this.findPartnerCompany(view.customer, event.booking.tenantId)
       : undefined;
     // From the booking's status now, never from the event's name, and only
     // for an event that changes the status: a reschedule or a completion
@@ -632,7 +638,7 @@ export class BookingCrmWriterService {
     const noteId = stableId(`${event.booking.reference}#${event.id}`);
 
     return this.writeOpportunity({
-      opportunityId: await this.opportunityForBooking(event, view),
+      opportunityId,
       module: event.booking.module,
       view,
       ...(partner === undefined ? {} : partnerWrite(event.booking.module, view, partner)),
@@ -642,17 +648,17 @@ export class BookingCrmWriterService {
       noteBody: (stageLine) =>
         [
           noteBody(event, view, stageLine),
-          ...(partner === null ? [PARTNER_NOT_FOUND_LINE] : []),
+          ...(partner === null && isDefined(view.customer) ? [PARTNER_NOT_FOUND_LINE] : []),
         ].join('\n'),
     });
   }
 
   private async writeLeadInWorkspace(
     event: LeadEvent,
-    view: LeadView,
+    leadView: LeadView,
   ): Promise<BookingWriteResult> {
     let opportunityId = opportunityIdForLead(event.lead.reference);
-    const converted = parseBookingReference(view.booking);
+    const converted = parseBookingReference(leadView.booking);
 
     // A lead whose booking already has an opportunity of its own (the
     // booking came first): the lead's events go there, never to a second one.
@@ -668,6 +674,13 @@ export class BookingCrmWriterService {
         opportunityId = bookingOpportunityId;
       }
     }
+
+    const view =
+      event.isPartnerRequest ||
+      leadView.kind === 'partner_request' ||
+      (await this.isStoredAsPartnerRequest([opportunityId]))
+        ? withoutRecipient.lead(leadView, leadView.customer ?? event.customer?.reference ?? null)
+        : leadView;
 
     if (event.name === 'closed' && isDefined(view.closing)) {
       // An old closing, or the same one sent again as a new event: its stage is
@@ -700,12 +713,8 @@ export class BookingCrmWriterService {
   private async writeLeadEvent(
     opportunityId: string,
     event: LeadEvent,
-    leadView: LeadView,
+    view: LeadView,
   ): Promise<BookingWriteResult> {
-    const view =
-      leadView.kind === 'partner_request' && !isDefined(leadView.customer)
-        ? { ...leadView, customer: await this.findPartnerCustomer(event.lead.reference) }
-        : leadView;
     const isBusinessRequest = event.name === 'b2b_requested' && view.kind === 'b2b_request';
     const isDecision = event.name === 'closed' || event.name === 'reopened';
     const decision = leadDecision(event, view);
@@ -738,7 +747,7 @@ export class BookingCrmWriterService {
       noteBody: (stageLine) =>
         [
           leadNoteBody(event, view, stageLine),
-          ...(partner === null ? [PARTNER_NOT_FOUND_LINE] : []),
+          ...(partner === null && isDefined(view.customer) ? [PARTNER_NOT_FOUND_LINE] : []),
         ].join('\n'),
     });
 
@@ -755,21 +764,6 @@ export class BookingCrmWriterService {
     opportunityId: string,
     closing: LeadClosing,
   ): Promise<boolean> {
-    return (await this.notesOf(opportunityId)).some(({ title, markdown }) => {
-      const at = typeof markdown === 'string' ? /^At: (.+)$/m.exec(markdown)?.[1] : undefined;
-
-      return (
-        title === NOTE_TITLE_FOR_LEAD_EVENT.closed &&
-        isDefined(at) &&
-        Date.parse(at) === Date.parse(closing.closed_at)
-      );
-    });
-  }
-
-  // Also those people trashed: what an event wrote is still known by them.
-  private async notesOf(
-    opportunityId: string,
-  ): Promise<{ title?: string | null; markdown?: unknown }[]> {
     const targets = await this.workspaceOrmManager
       .getRepository(NoteTargetWorkspaceEntity, { shouldBypassPermissionChecks: true })
       .find({
@@ -778,12 +772,18 @@ export class BookingCrmWriterService {
         withDeleted: true,
       });
 
-    return targets.map((target) => {
+    return targets.some((target) => {
       const { note } = target as {
         note?: { title?: string | null; bodyV2?: { markdown?: unknown } | null } | null;
       };
+      const markdown = note?.bodyV2?.markdown;
+      const at = typeof markdown === 'string' ? /^At: (.+)$/m.exec(markdown)?.[1] : undefined;
 
-      return { title: note?.title, markdown: note?.bodyV2?.markdown };
+      return (
+        note?.title === NOTE_TITLE_FOR_LEAD_EVENT.closed &&
+        isDefined(at) &&
+        Date.parse(at) === Date.parse(closing.closed_at)
+      );
     });
   }
 
@@ -1014,7 +1014,10 @@ export class BookingCrmWriterService {
       ? (write.partner?.id ?? null)
       : await this.ensureCompany(write.company ?? null);
     const personId = isPartner ? null : await this.ensurePerson(view, companyId);
-    const curated = curatedFieldsToWrite(existing ?? null, view, personId, companyId);
+    const curated = {
+      ...curatedFieldsToWrite(existing ?? null, view, personId, companyId),
+      ...(isPartner && !isPartnerOpportunity(existing) ? this.partnerRequestField() : {}),
+    };
     let created = false;
     let stageApplied: boolean;
     let stageLine: string | undefined;
@@ -1330,7 +1333,7 @@ export class BookingCrmWriterService {
   // The type of a custom field, which a workspace may not have yet.
   private fieldType(
     { internalContext }: Pick<WorkspaceRepository<CompanyWorkspaceEntity>, 'internalContext'>,
-    objectName: 'company' | 'person',
+    objectName: 'company' | 'person' | 'opportunity',
     fieldName: string,
   ): FieldMetadataType | undefined {
     const { flatObjectMetadataMaps, flatFieldMetadataMaps, objectIdByNameSingular } =
@@ -1353,6 +1356,24 @@ export class BookingCrmWriterService {
           flatEntityMaps: flatFieldMetadataMaps,
         })?.type
       : undefined;
+  }
+
+  // Not written without it: nothing else tells later that the person moved is
+  // not the customer.
+  private partnerRequestField(): Record<string, unknown> {
+    const type = this.fieldType(
+      this.opportunities(),
+      'opportunity',
+      OPPORTUNITY_PARTNER_REQUEST_FIELD,
+    );
+
+    if (type !== FieldMetadataType.BOOLEAN) {
+      throw new Error(
+        `opportunity.${OPPORTUNITY_PARTNER_REQUEST_FIELD} is ${type ?? 'not there yet'}, not a yes/no field`,
+      );
+    }
+
+    return { [OPPORTUNITY_PARTNER_REQUEST_FIELD]: true };
   }
 
   private companiesHaveBusinessId(): boolean {

@@ -160,7 +160,9 @@ export type LeadEvent = {
   lead: LeadReference;
   // Of a closed lead, when the event gives one this server knows.
   outcome?: LeadOutcome;
-  // Of a partner's request: the CRM company that is the customer.
+  // A partner company's request, of which the person moved is not the customer.
+  isPartnerRequest: boolean;
+  // The CRM company that is the customer, where the event names it.
   customer?: CompanyReference;
   occurredAt: string;
   actor: string;
@@ -297,6 +299,12 @@ const parseLeadEvent = (
       ? data.outcome
       : undefined;
 
+  // Read strictly: taken for an ordinary lead's, the person moved would become
+  // the customer.
+  if (isDefined(data.partner_request) && typeof data.partner_request !== 'boolean') {
+    return { kind: 'invalid', reason: 'partner_request' };
+  }
+
   const customer = name === 'partner_requested' ? parseCompanyReference(data.customer) : undefined;
 
   if (name === 'partner_requested' && customer?.tenantId !== lead.tenantId) {
@@ -309,6 +317,7 @@ const parseLeadEvent = (
       id,
       name,
       lead,
+      isPartnerRequest: name === 'partner_requested' || data.partner_request === true,
       ...(isDefined(outcome) ? { outcome } : {}),
       ...(isDefined(customer) ? { customer } : {}),
       ...occurrence,
