@@ -107,7 +107,7 @@ describe('parseObservations', () => {
     ).toBe(first);
 
     const others = [
-      key(observation({ source_ref: `${SOURCE}0` })),
+      key(observation({ source_ref: `${SOURCE.slice(0, -1)}0` })),
       key(observation({ tool: 'record_competitor', params: {} })),
       key(observation({ start: 4 })),
       key(observation({ end: 21 })),
@@ -127,6 +127,10 @@ describe('parseObservations', () => {
     ['a person’s tool', observation({ tool: 'set_intent', params: { intent: 'interested' } })],
     ['another tenant’s source', observation({ source_ref: SOURCE.replace('1d2c', '2d2c') })],
     ['a source that is not a reference', observation({ source_ref: 'message 1' })],
+    ['a telephone number as the source', observation({ source_ref: `kyyhky:${TENANT}:message/358401234567` })],
+    ['words as the source', observation({ source_ref: `kyyhky:${TENANT}:message/liian-kallis-en-halua` })],
+    ['an intent that says nothing', observation({ tool: 'record_intent', params: { intent: 'unknown' } })],
+    ['a resolution that says nothing', observation({ tool: 'record_outcome', params: { resolution: 'unanswered' } })],
     ['an empty span', observation({ start: 20 })],
     ['a negative offset', observation({ start: -1 })],
     ['an offset that is not whole', observation({ end: 20.5 })],
@@ -141,6 +145,7 @@ describe('parseObservations', () => {
     ['a time in the future, which would win until it came', { occurred_at: '2027-01-02T12:06:00Z' }],
     ['a time without a zone', { occurred_at: '2027-01-02T11:00:00' }],
     ['a revision in words', { revision: 'the new prompt' }],
+    ['the hash of the source as the revision', { revision: SHA256 }],
     ['a list that is not one', { observations: {} }],
     ['too many at once', { observations: Array.from({ length: 51 }, () => observation()) }],
     ['a key it does not know', { transcript: 'x' }],
@@ -188,6 +193,7 @@ describe('parseCorrection', () => {
 
   it.each([
     [{ axis: 'intent', value: 'undecided' }, { kind: 'set_intent', code: 'undecided' }],
+    [{ axis: 'intent', value: 'unknown' }, { kind: 'set_intent', code: 'unknown' }],
     [
       { axis: 'contact_restriction', op: 'add', value: 'no_calls' },
       { kind: 'add_contact_restriction', code: 'no_calls' },

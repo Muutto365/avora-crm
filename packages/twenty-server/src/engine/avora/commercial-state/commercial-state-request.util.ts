@@ -29,7 +29,10 @@ const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const REVISION_PATTERN = /^[A-Za-z0-9._:+/-]{1,200}$/;
 const TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const REFERENCE_PATTERN =
-  /^[a-z][a-z0-9-]*:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):[a-z][a-z0-9_]*\/[A-Za-z0-9._/-]{1,200}$/;
+  /^[a-z][a-z0-9-]{0,62}:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):[a-z][a-z0-9_]{0,62}\/[A-Za-z0-9._/-]{1,200}$/;
+// Words and telephone numbers would pass for an id of any other form.
+const UUID_RESOURCE_PATTERN =
+  /\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 // As every service of the platform names a caller known by its client id.
 export const serviceActor = (client: string): string => `system:keycloak/${client}`;
@@ -78,6 +81,14 @@ const readOccurredAt = (value: unknown, now: number): Date => {
     : new Date(time);
 };
 
+// Of something somebody wrote or said.
+const readSourceReference = (value: unknown, tenantId: string): string =>
+  readPattern(
+    readReference(value, tenantId, 'source_ref'),
+    UUID_RESOURCE_PATTERN,
+    'source_ref',
+  );
+
 const readOffset = (value: unknown, field: string): number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAXIMUM_OFFSET
     ? value
@@ -101,18 +112,25 @@ const OBJECTION_CATEGORIES = ['price', 'timing', 'trust', 'scope', 'competitor',
 const BLOCKER_KINDS = ['keys', 'date_uncertain', 'inventory', 'access', 'other'] as const;
 const CONTACT_PREFERENCES = ['sms_only', 'no_calls', 'call_me', 'no_contact'] as const;
 
+// "Unknown" and "unanswered" are where a state starts, and nothing a customer
+// says: an extractor that learns nothing abstains.
+const OBSERVABLE_INTENTS = COMMERCIAL_INTENTS.filter((intent) => intent !== 'unknown');
+const OBSERVABLE_RESOLUTIONS = COMMERCIAL_RESOLUTIONS.filter(
+  (resolution) => resolution !== 'unanswered',
+);
+
 // The one enumerated parameter of each tool, where it has one.
 const TOOL_PARAMETER: Record<
   ObservationTool,
   { name: string; options: readonly string[]; hasUntil?: boolean } | { hasUntil: boolean }
 > = {
-  record_intent: { name: 'intent', options: COMMERCIAL_INTENTS },
+  record_intent: { name: 'intent', options: OBSERVABLE_INTENTS },
   record_objection: { name: 'category', options: OBJECTION_CATEGORIES },
   record_blocker: { name: 'kind', options: BLOCKER_KINDS },
   record_contact_preference: { name: 'preference', options: CONTACT_PREFERENCES },
   record_requested_time: { hasUntil: true },
   record_competitor: { hasUntil: false },
-  record_outcome: { name: 'resolution', options: COMMERCIAL_RESOLUTIONS, hasUntil: true },
+  record_outcome: { name: 'resolution', options: OBSERVABLE_RESOLUTIONS, hasUntil: true },
 };
 
 const readParameters = (tool: ObservationTool, value: unknown) => {
@@ -197,12 +215,17 @@ export const parseObservations = (
       typeof observation.tool === 'string' && isObservationTool(observation.tool)
         ? observation.tool
         : refuse('tool');
-    const sourceRef = readReference(observation.source_ref, tenantId, 'source_ref');
+    const sourceRef = readSourceReference(observation.source_ref, tenantId);
 
     // Taken, as the extractor gives it, and dropped: an answer of one word can
     // be guessed from its hash.
     if (isDefined(observation.source_sha256)) {
       readPattern(observation.source_sha256, SHA256_PATTERN, 'source_sha256');
+
+      // A revision is a hash too, of the extractor's own definition.
+      if (revision === observation.source_sha256) {
+        return refuse('revision');
+      }
     }
 
     const spanStart = readOffset(observation.start, 'start');

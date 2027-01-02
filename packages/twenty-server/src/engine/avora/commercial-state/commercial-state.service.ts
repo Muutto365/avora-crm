@@ -32,6 +32,12 @@ import { PersonWorkspaceEntity } from 'src/modules/person/standard-objects/perso
 // that matters.
 export class OpportunityNotFoundError extends Error {}
 
+export type OpportunityPermissions = {
+  canRead: boolean;
+  canUpdate: boolean;
+  canReadPeople: boolean;
+};
+
 @Injectable()
 export class CommercialStateService {
   private readonly logger = new Logger(CommercialStateService.name);
@@ -139,22 +145,28 @@ export class CommercialStateService {
     }
   }
 
-  // What the person's role lets them do with opportunities, as everywhere else
-  // in the CRM.
+  // What the person's role lets them do with opportunities, and see of their
+  // contacts, as everywhere else in the CRM.
   async opportunityPermissions(
     workspaceId: string,
     userWorkspaceId: string,
-  ): Promise<{ canRead: boolean; canUpdate: boolean }> {
+  ): Promise<OpportunityPermissions> {
     return this.workspaceOrmManager.executeInWorkspaceContext(() => {
       const { objectIdByNameSingular, permissionsPerRoleId, userWorkspaceRoleMap } =
         getWorkspaceContext();
       const roleId: string | undefined = userWorkspaceRoleMap[userWorkspaceId];
-      const permissions = isDefined(roleId)
-        ? permissionsPerRoleId[roleId]?.[objectIdByNameSingular.opportunity]
-        : undefined;
+      const permissionsOn = (object: string) =>
+        isDefined(roleId)
+          ? permissionsPerRoleId[roleId]?.[objectIdByNameSingular[object]]
+          : undefined;
+      const permissions = permissionsOn('opportunity');
       const canRead = permissions?.canReadObjectRecords === true;
 
-      return { canRead, canUpdate: canRead && permissions?.canUpdateObjectRecords === true };
+      return {
+        canRead,
+        canUpdate: canRead && permissions?.canUpdateObjectRecords === true,
+        canReadPeople: permissionsOn('person')?.canReadObjectRecords === true,
+      };
     }, buildSystemAuthContext(workspaceId));
   }
 

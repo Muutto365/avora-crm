@@ -127,6 +127,49 @@ describeWithDatabase('sales experiment and decision schema', () => {
     await insert('avoraSalesExperiment', { ...row, version: 2, controlProbability: '0.2' });
   });
 
+  it('deletes no version, except with its whole workspace', async () => {
+    const row = experiment();
+    const other = experiment();
+    const remove = (workspaceId: string, erased?: string) =>
+      database.dataSource.transaction(async (manager) => {
+        if (erased !== undefined) {
+          await manager.query(`SELECT set_config('avora.erased_workspace', $1, true)`, [erased]);
+        }
+
+        await manager.query(
+          `DELETE FROM "core"."avoraSalesExperiment" WHERE "workspaceId" = $1`,
+          [workspaceId],
+        );
+      });
+
+    await insert('avoraSalesExperiment', row);
+    await insert('avoraSalesExperiment', other);
+    await expect(remove(row.workspaceId)).rejects.toMatchObject({ code: RESTRICT_VIOLATION });
+    await remove(row.workspaceId, row.workspaceId);
+    await expect(remove(other.workspaceId, row.workspaceId)).rejects.toMatchObject({
+      code: RESTRICT_VIOLATION,
+    });
+    await expect(remove(other.workspaceId)).rejects.toMatchObject({ code: RESTRICT_VIOLATION });
+  });
+
+  it.each([
+    ['a phone number', 'message/358401234567'],
+    ['words', 'message/liian-kallis'],
+    ['another thing', `lead/${randomUUID()}`],
+  ])('takes no message reference that names %s', async (_, resource) => {
+    const sent = decision(await addOpportunity());
+
+    await insert('avoraSalesDecision', sent);
+    await expect(
+      insert('avoraSalesDecisionOutcome', {
+        decisionId: sent.id,
+        status: 'sent',
+        messageRef: `kyyhky:${TENANT}:${resource}`,
+        occurredAt: '2027-01-02T10:01:00Z',
+      }),
+    ).rejects.toMatchObject({ code: CHECK_VIOLATION });
+  });
+
   it('puts an opportunity in one group of an experiment, whatever its version', async () => {
     const key = await addOpportunity();
 

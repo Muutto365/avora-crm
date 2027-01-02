@@ -6,8 +6,7 @@ import {
 } from 'src/engine/avora/commercial-state/commercial-state.types';
 
 // Append-only: rows are inserted, and go only with their opportunity. The
-// table, its checks and its cascade are created by the 2.37 instance command
-// add-avora-opportunity-commercial-state.
+// table, its checks and its cascade are created in engine/avora/schema.
 @Entity({ name: 'avoraOpportunityCommercialChange', schema: 'core' })
 @Index('IDX_AVORA_COMMERCIAL_CHANGE_OPPORTUNITY', ['workspaceId', 'opportunityId'])
 export class AvoraOpportunityCommercialChangeEntity {

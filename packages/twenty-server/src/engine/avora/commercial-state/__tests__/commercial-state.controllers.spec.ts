@@ -36,19 +36,25 @@ const CLAIMED_AT = new Date('2027-01-02T10:00:00Z');
 const setUp = ({
   isEnabled = true,
   workspace = { id: 'workspace-a' },
-  permissions = { canRead: true, canUpdate: true },
+  permissions = {},
 }: {
   isEnabled?: boolean;
   workspace?: { id: string } | null;
-  permissions?: { canRead: boolean; canUpdate: boolean };
+  permissions?: { canRead?: boolean; canUpdate?: boolean; canReadPeople?: boolean };
 } = {}) => {
   const service = {
     snapshot: jest.fn().mockResolvedValue(SNAPSHOT),
+    snapshotWithHistory: jest.fn(),
     record: jest.fn().mockResolvedValue([{ id: 'change-1', status: 'recorded' }]),
     correct: jest.fn().mockResolvedValue({ id: 'change-1', status: 'recorded' }),
     claim: jest.fn(),
     release: jest.fn().mockResolvedValue({ isReleased: true }),
-    opportunityPermissions: jest.fn().mockResolvedValue(permissions),
+    opportunityPermissions: jest.fn().mockResolvedValue({
+      canRead: true,
+      canUpdate: true,
+      canReadPeople: true,
+      ...permissions,
+    }),
   };
   const verifierFor = (client: string) => ({
     verify: jest.fn(async (token: string) =>
@@ -287,6 +293,25 @@ describe('CommercialStatePersonController', () => {
     await expect(nobody.forPeople.readHistory(OPPORTUNITY_ID, person)).rejects.toMatchObject({
       status: 403,
     });
+  });
+
+  it('keeps the contact’s mark from somebody who may not read people', async () => {
+    const snapshot = { version: 3, do_not_contact: true, digest: 'digest', evidence_refs: [] };
+    const { forPeople, service } = setUp({ permissions: { canReadPeople: false } });
+
+    service.snapshot.mockResolvedValue(snapshot);
+    service.snapshotWithHistory.mockResolvedValue({ snapshot, changes: [] });
+    service.claim.mockResolvedValue({ isHeldByCaller: true });
+
+    for (const { state } of [
+      await forPeople.readHistory(OPPORTUNITY_ID, person),
+      await forPeople.claim(OPPORTUNITY_ID, person),
+      await forPeople.release(OPPORTUNITY_ID, person, {}),
+    ]) {
+      expect(state).toMatchObject({ version: 3, do_not_contact: null });
+      // It covers the mark, and would give it away.
+      expect(state.digest).not.toBe('digest');
+    }
   });
 
   it('answers 404 while off, and 401 without a verified person', async () => {

@@ -8,6 +8,10 @@ import {
 } from 'src/engine/avora/commercial-state/commercial-state.service';
 import { type CommercialStateSettings } from 'src/engine/avora/commercial-state/commercial-state.settings';
 import { type CommercialStateStore } from 'src/engine/avora/commercial-state/commercial-state.store';
+import {
+  type ORMWorkspaceContext,
+  withWorkspaceContext,
+} from 'src/engine/twenty-orm/storage/orm-workspace-context.storage';
 import { type WorkspaceOrmManager } from 'src/engine/twenty-orm/workspace-orm.manager';
 import { OpportunityWorkspaceEntity } from 'src/modules/opportunity/standard-objects/opportunity.workspace-entity';
 
@@ -153,6 +157,53 @@ describe('CommercialStateService', () => {
     await expect(
       setUp({ opportunity: null }).service.recordReopened(TENANT, KEY, REOPENED),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('opportunityPermissions', () => {
+  type ObjectPermissions = { canReadObjectRecords: boolean; canUpdateObjectRecords: boolean };
+
+  const everything = { canReadObjectRecords: true, canUpdateObjectRecords: true };
+  const readOnly = { canReadObjectRecords: true, canUpdateObjectRecords: false };
+  const nothing = { canReadObjectRecords: false, canUpdateObjectRecords: false };
+
+  const permissionsOf = async (
+    userWorkspaceId: string,
+    byObjectId: Record<string, ObjectPermissions>,
+  ) =>
+    withWorkspaceContext(
+      {
+        objectIdByNameSingular: { opportunity: 'object-1', person: 'object-2' },
+        permissionsPerRoleId: { 'role-1': byObjectId, 'role-2': { 'object-1': everything } },
+        userWorkspaceRoleMap: { 'user-1': 'role-1' },
+      } as unknown as ORMWorkspaceContext,
+      () => setUp().service.opportunityPermissions('workspace-a', userWorkspaceId),
+    );
+
+  it.each<[string, ObjectPermissions, ObjectPermissions, [boolean, boolean, boolean]]>([
+    ['all of it', everything, everything, [true, true, true]],
+    ['only to read', readOnly, readOnly, [true, false, true]],
+    ['nothing of people', everything, nothing, [true, true, false]],
+    ['nothing of opportunities', nothing, everything, [false, false, true]],
+    [
+      'to update what they cannot read',
+      { canReadObjectRecords: false, canUpdateObjectRecords: true },
+      nothing,
+      [false, false, false],
+    ],
+  ])('lets a role do %s', async (_, opportunity, contact, expected) => {
+    const [canRead, canUpdate, canReadPeople] = expected;
+
+    await expect(
+      permissionsOf('user-1', { 'object-1': opportunity, 'object-2': contact }),
+    ).resolves.toEqual({ canRead, canUpdate, canReadPeople });
+  });
+
+  it('lets nobody without a role do anything, nor a role without permissions', async () => {
+    const none = { canRead: false, canUpdate: false, canReadPeople: false };
+
+    await expect(permissionsOf('user-2', { 'object-1': everything })).resolves.toEqual(none);
+    await expect(permissionsOf('user-1', {})).resolves.toEqual(none);
   });
 });
 

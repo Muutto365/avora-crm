@@ -32,7 +32,7 @@ describeWithDatabase('commercial state schema', () => {
 
     await insert(STATE, { ...key, ...row });
 
-    return key;
+    return { ...key, ...row };
   };
 
   const observation = (key: { workspaceId: string; opportunityId: string }) => ({
@@ -106,9 +106,16 @@ describeWithDatabase('commercial state schema', () => {
 
   it.each([
     ['words in the code', { code: 'hinta oli korkea' }],
+    ['a word for the code', { code: 'liian_kallis' }],
+    ['the code of another kind', { code: 'keys' }],
+    ['no code', { code: null }],
+    ['a code where there is none', { kind: 'record_competitor' }],
+    ['a state that no observation makes', { kind: 'record_outcome', code: 'unanswered' }],
+    ['an intent that no observation makes', { kind: 'record_intent', code: 'unknown' }],
     ['words in the revision', { revision: 'too expensive' }],
     ['words in the source', { sourceRef: 'the customer said so' }],
-    ['a phone number as the source', { sourceRef: `kyyhky:${TENANT}:message/+358401234567` }],
+    ['a phone number as the source', { sourceRef: `kyyhky:${TENANT}:message/358401234567` }],
+    ['words as the source', { sourceRef: `kyyhky:${TENANT}:message/liian-kallis-en-halua` }],
     ['an unknown kind', { kind: 'record_mood' }],
     ['no source', { sourceRef: null }],
     ['no revision', { revision: null }],
@@ -138,6 +145,22 @@ describeWithDatabase('commercial state schema', () => {
     await expect(
       insert(CHANGE, { ...first, ...elsewhere, id: randomUUID() }),
     ).resolves.toBeUndefined();
+  });
+
+  it('supersedes within one opportunity only', async () => {
+    const key = await addState();
+    const first = observation(key);
+
+    await insert(CHANGE, first);
+
+    for (const elsewhere of [
+      await addState(),
+      await addState({ workspaceId: key.workspaceId }),
+    ]) {
+      await expect(
+        insert(CHANGE, { ...observation(elsewhere), supersedesId: first.id }),
+      ).rejects.toMatchObject({ code: FOREIGN_KEY_VIOLATION });
+    }
   });
 
   it('keeps no history without its state, and none after it', async () => {

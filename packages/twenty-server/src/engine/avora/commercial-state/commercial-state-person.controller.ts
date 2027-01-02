@@ -25,12 +25,14 @@ import {
   answer,
   assertOpportunityId,
 } from 'src/engine/avora/commercial-state/commercial-state-response.util';
+import { withoutContact } from 'src/engine/avora/commercial-state/commercial-state-snapshot.util';
 import { CommercialStateService } from 'src/engine/avora/commercial-state/commercial-state.service';
 import { CommercialStateSettings } from 'src/engine/avora/commercial-state/commercial-state.settings';
 import {
   type Claim,
   type OpportunityKey,
 } from 'src/engine/avora/commercial-state/commercial-state.store';
+import { type CommercialStateSnapshot } from 'src/engine/avora/commercial-state/commercial-state.types';
 import {
   CrmPersonGuard,
   type CrmPersonRequest,
@@ -59,12 +61,12 @@ export class CommercialStatePersonController {
     @Req() request: CrmPersonRequest,
   ) {
     return answer(async () => {
-      const { key, tenantId } = await this.caller(request, opportunityId, 'read');
+      const { key, tenantId, visible } = await this.caller(request, opportunityId, 'read');
       const { snapshot, changes } = await this.commercialState.snapshotWithHistory(tenantId, key);
       const activeIds = new Set(activeChanges(changes).map(({ id }) => id));
 
       return {
-        state: snapshot,
+        state: visible(snapshot),
         changes: [...changes]
           .sort(
             (left, right) =>
@@ -98,14 +100,14 @@ export class CommercialStatePersonController {
   @HttpCode(200)
   async claim(@Param('opportunityId') opportunityId: string, @Req() request: CrmPersonRequest) {
     return answer(async () => {
-      const { key, tenantId, subject } = await this.caller(request, opportunityId, 'update');
+      const { key, tenantId, subject, visible } = await this.caller(request, opportunityId, 'update');
       const { isHeldByCaller, claim } = await this.commercialState.claim(key, subject);
 
       if (!isHeldByCaller) {
         throw claimedByOther(claim);
       }
 
-      return { state: await this.commercialState.snapshot(tenantId, key) };
+      return { state: visible(await this.commercialState.snapshot(tenantId, key)) };
     });
   }
 
@@ -117,7 +119,7 @@ export class CommercialStatePersonController {
     @Body() body: unknown,
   ) {
     return answer(async () => {
-      const { key, tenantId, subject } = await this.caller(request, opportunityId, 'update');
+      const { key, tenantId, subject, visible } = await this.caller(request, opportunityId, 'update');
       const heldBy = parseRelease(body, subject);
       const result = await this.commercialState.release(key, { subject, heldBy });
 
@@ -125,7 +127,7 @@ export class CommercialStatePersonController {
         throw claimedByOther(result.claim);
       }
 
-      return { state: await this.commercialState.snapshot(tenantId, key) };
+      return { state: visible(await this.commercialState.snapshot(tenantId, key)) };
     });
   }
 
@@ -137,7 +139,7 @@ export class CommercialStatePersonController {
     @Body() body: unknown,
   ) {
     return answer(async () => {
-      const { key, tenantId, subject } = await this.caller(request, opportunityId, 'update');
+      const { key, tenantId, subject, visible } = await this.caller(request, opportunityId, 'update');
       const { change, expectedVersion } = parseCorrection(body, {
         tenantId,
         subject,
@@ -153,7 +155,7 @@ export class CommercialStatePersonController {
         throw new UnprocessableEntityException('unknown_supersedes');
       }
 
-      return { id, status, state: await this.commercialState.snapshot(tenantId, key) };
+      return { id, status, state: visible(await this.commercialState.snapshot(tenantId, key)) };
     });
   }
 
@@ -161,7 +163,12 @@ export class CommercialStatePersonController {
     { crmPerson }: CrmPersonRequest,
     opportunityId: string,
     need: 'read' | 'update',
-  ): Promise<{ key: OpportunityKey; tenantId: string; subject: string }> {
+  ): Promise<{
+    key: OpportunityKey;
+    tenantId: string;
+    subject: string;
+    visible: (snapshot: CommercialStateSnapshot) => CommercialStateSnapshot;
+  }> {
     if (!isDefined(crmPerson)) {
       throw new UnauthorizedException();
     }
@@ -174,7 +181,7 @@ export class CommercialStatePersonController {
 
     assertOpportunityId(opportunityId);
 
-    const { canRead, canUpdate } = await this.commercialState.opportunityPermissions(
+    const { canRead, canUpdate, canReadPeople } = await this.commercialState.opportunityPermissions(
       workspaceId,
       userWorkspaceId,
     );
@@ -183,6 +190,11 @@ export class CommercialStatePersonController {
       throw new ForbiddenException();
     }
 
-    return { key: { workspaceId, opportunityId }, tenantId, subject };
+    return {
+      key: { workspaceId, opportunityId },
+      tenantId,
+      subject,
+      visible: (snapshot) => (canReadPeople ? snapshot : withoutContact(snapshot)),
+    };
   }
 }

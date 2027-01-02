@@ -58,3 +58,15 @@ export const buildSnapshot = (
 
   return { ...inputs, digest: decisionDigest(inputs), evidence_refs: evidenceRefs(changes) };
 };
+
+// For somebody who may not read people. The digest is made anew: it covers the
+// mark, which could be guessed from it.
+export const withoutContact = ({
+  digest: _digest,
+  evidence_refs,
+  ...inputs
+}: CommercialStateSnapshot): CommercialStateSnapshot => {
+  const visible: DecisionInputs = { ...inputs, do_not_contact: null };
+
+  return { ...visible, digest: decisionDigest(visible), evidence_refs };
+};

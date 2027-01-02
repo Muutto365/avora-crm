@@ -22,7 +22,7 @@ export const observed = (
   time: string,
   overrides: Partial<CommercialChange> = {},
 ): CommercialChange => {
-  const sourceRef = `kyyhky:${TENANT}:message/${time.replace(':', '-')}`;
+  const sourceRef = `kyyhky:${TENANT}:message/0193a5b2-7c41-7d10-8e2f-00000000${time.replace(':', '')}`;
 
   return {
     idempotencyKey: observationKey([sourceRef, 'r1', tool, 0, 5]),

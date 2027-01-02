@@ -7,8 +7,7 @@ import {
   type UntilReason,
 } from 'src/engine/avora/commercial-state/commercial-state.types';
 
-// The table and its checks are created by the 2.37 instance command
-// add-avora-opportunity-commercial-state.
+// The table and its checks are created in engine/avora/schema.
 @Entity({ name: 'avoraOpportunityCommercialState', schema: 'core' })
 export class AvoraOpportunityCommercialStateEntity {
   @PrimaryColumn({ type: 'uuid' })

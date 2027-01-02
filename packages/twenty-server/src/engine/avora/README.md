@@ -31,6 +31,14 @@ Directories:
   (issuer and subject, never email). The tenant's workspace must already
   exist; the person's client role decides their role in it on every request,
   and no role grants nothing.
+- `schema/`: this distribution's own tables, as ordered steps that `upgrade`
+  applies before upstream's sequence. Not upstream's instance commands: a
+  release's sequence resumes after the last step a database has attempted, so
+  a step added to a release already applied never runs, and an earlier image
+  refuses a database whose last step it does not know. Each step is recorded
+  once, where no cursor reads it, so a rollback is the earlier image alone. A
+  released step never changes. `schema-upgrade-test.mjs` upgrades a database
+  that an earlier release made.
 - `closed-auth/`: a global guard that refuses upstream's own sign-in and
   account operations and every tokenless endpoint not on its allowlist.
   Its test pins the allowlist and the set of files that mark handlers as
@@ -120,7 +128,8 @@ Directories:
     (`AVORA_COMMERCIAL_STATE_WRITERS`).
   - **People,** with their own token and their role's rights to
     opportunities; never an API key: `GET commercial-history`, `POST claim`,
-    `POST release`, `POST corrections`.
+    `POST release`, `POST corrections`. Who may not read people gets
+    `do_not_contact: null` and a digest made without it.
   - **The digest** covers every decision input, also those people change
     without this module knowing: the stage, the owner, the trash and the
     contact's `doNotContact` (null when there is no contact to ask). A
@@ -133,8 +142,10 @@ Directories:
     observations that contradict each other leave the intent `unknown` and
     the resolution `awaiting_us`. Contact restrictions add up, and only a
     person lifts one, by its name or by taking back the change that set it: a
-    correction never replaces the list. A lead opened again clears the intent and the resolution, not
-    the restrictions or the claim.
+    correction never replaces the list. They lift only what was recorded
+    before they decided, and a service that supersedes an observation lifts
+    none. A lead opened again clears the intent and the resolution, not the
+    restrictions or the claim. A time ahead of this server's counts as now.
   - **Once:** an observation is known by its source, the
     extractor's revision, the tool and the span. Sent again it is
     `duplicate`; with another meaning, or for another opportunity,
@@ -143,7 +154,8 @@ Directories:
     `claimed_by_other` with the holder. Somebody else's claim is released only
     by naming its holder (`held_by`), and the history says who did it.
   - **Erasure:** it goes with the opportunity and with the workspace, whether
-    the feature is on or off.
+    the feature is on or off. The id of an erased opportunity is kept, so that
+    nothing which arrives late starts it over.
 - `provisioning/`: `PUT /internal/avora/v1/tenants/{tenant_id}`, the only
   way a workspace is created. It is idempotent per tenant, requires an
   `Idempotency-Key`, and is authenticated by a static token read from the

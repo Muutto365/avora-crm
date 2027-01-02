@@ -118,10 +118,53 @@ describe('projectCommercialState', () => {
     expect(project(noContact, callMe).contactRestrictions).toEqual(['no_contact']);
     expect(project(noContact, callMe, cleared).contactRestrictions).toEqual([]);
     expect(
-      project(cleared, noContact, observed('record_contact_preference', 'sms_only', '12:00'))
+      project(noContact, cleared, observed('record_contact_preference', 'sms_only', '12:00'))
         .contactRestrictions,
     ).toEqual(['sms_only']);
   });
+
+  it.each(['no_contact', 'no_calls', 'sms_only'])(
+    'lifts only what the person knew of when they removed %s',
+    (restriction) => {
+      const first = observed('record_contact_preference', restriction, '09:00');
+      const second = observed('record_contact_preference', restriction, '10:00');
+      const removed = decided('remove_contact_restriction', restriction, '11:00');
+
+      expect(project(first, second, removed).contactRestrictions).toEqual([]);
+      // Said before they decided, and heard of after.
+      expect(project(first, removed, second).contactRestrictions).toEqual([restriction]);
+      expect(project(removed, first).contactRestrictions).toEqual([restriction]);
+      expect(
+        project(first, removed, second, {
+          ...decided('remove_contact_restriction', restriction, '12:00'),
+          id: 'again',
+        }).contactRestrictions,
+      ).toEqual([]);
+    },
+  );
+
+  it.each(['no_contact', 'no_calls', 'sms_only'])(
+    'keeps %s when a service supersedes it, with any tool',
+    (restriction) => {
+      const asked = {
+        ...observed('record_contact_preference', restriction, '09:00'),
+        id: 'asked',
+      };
+
+      for (const again of [
+        observed('record_contact_preference', 'call_me', '10:00', { supersedesId: 'asked' }),
+        observed('record_intent', 'interested', '10:00', { supersedesId: 'asked' }),
+        observed('record_competitor', null, '10:00', { supersedesId: 'asked' }),
+      ]) {
+        expect(project(asked, again).contactRestrictions).toEqual([restriction]);
+      }
+
+      expect(
+        project(asked, decided('retract', null, '10:00', { supersedesId: 'asked' }))
+          .contactRestrictions,
+      ).toEqual([]);
+    },
+  );
 
   it('adds restrictions up, and lifts one without the others', () => {
     const noCalls = {

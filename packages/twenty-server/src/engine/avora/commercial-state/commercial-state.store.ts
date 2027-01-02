@@ -7,6 +7,7 @@ import { isDefined } from 'twenty-shared/utils';
 import { DataSource, type EntityManager } from 'typeorm';
 import { v5 } from 'uuid';
 
+import { AvoraErasedOpportunityEntity } from 'src/engine/avora/commercial-state/avora-erased-opportunity.entity';
 import { AvoraOpportunityCommercialChangeEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-change.entity';
 import { AvoraOpportunityCommercialStateEntity } from 'src/engine/avora/commercial-state/avora-opportunity-commercial-state.entity';
 import { projectCommercialState } from 'src/engine/avora/commercial-state/commercial-state-projection.util';
@@ -68,7 +69,18 @@ const isSameChange = (
   existing.taskRef === change.taskRef &&
   existing.supersedesId === change.supersedesId;
 
-// The only writer of the two tables. Every change of a state raises its
+// All that is kept of a workspace, with the workspace: no foreign key clears it.
+export const eraseWorkspace = async (
+  dataSource: DataSource,
+  workspaceId: string,
+): Promise<void> => {
+  await dataSource.transaction(async (manager) => {
+    await manager.delete(AvoraOpportunityCommercialStateEntity, { workspaceId });
+    await manager.delete(AvoraErasedOpportunityEntity, { workspaceId });
+  });
+};
+
+// The only writer of these tables. Every change of a state raises its
 // version in the transaction that records why.
 @Injectable()
 export class CommercialStateStore {
@@ -166,10 +178,15 @@ export class CommercialStateStore {
         lock: { mode: 'pessimistic_write' },
       });
       const version = Number(state.version);
+      const now = new Date();
       const outcomes: ChangeOutcome[] = [];
 
       for (const change of changes) {
-        outcomes.push(await this.recordOne(manager, key, change, version + 1));
+        // A sender's clock may run ahead. What it stamped later than now would
+        // beat whatever a person decides until then.
+        const occurredAt = change.occurredAt > now ? now : change.occurredAt;
+
+        outcomes.push(await this.recordOne(manager, key, { ...change, occurredAt }, version + 1));
       }
 
       if (!outcomes.some(({ status }) => status === 'recorded')) {
@@ -192,8 +209,19 @@ export class CommercialStateStore {
     });
   }
 
+  // For good: what arrives later finds that it was erased.
   async erase(key: OpportunityKey): Promise<void> {
-    await this.dataSource.manager.delete(AvoraOpportunityCommercialStateEntity, key);
+    await this.dataSource.transaction(async (manager) => {
+      await manager
+        .createQueryBuilder()
+        .insert()
+        .into(AvoraErasedOpportunityEntity)
+        .values({ ...key })
+        .orIgnore()
+        .updateEntity(false)
+        .execute();
+      await manager.delete(AvoraOpportunityCommercialStateEntity, key);
+    });
   }
 
   private async ensureState(manager: EntityManager, key: OpportunityKey): Promise<void> {
