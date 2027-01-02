@@ -220,8 +220,9 @@ export const commercialStateChecks = async ({ check, defaultUrl }) => {
       'commercial state: of claims at the same moment one wins, the others are told who (409)',
       winners.length === 1 &&
         losers.every(({ status, json }) => status === 409 && json.holder?.subject === winners[0]),
-      claims,
+      claims.map(({ status, json }) => [status, json.message, json.holder?.subject?.slice(0, 8)]),
     );
+    if (claims.some(({ status }) => ![200, 409].includes(status))) console.log(log());
     const claimed = await read();
     check(
       'commercial state: the claim is one version',
