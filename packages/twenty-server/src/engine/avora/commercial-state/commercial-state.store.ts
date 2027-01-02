@@ -13,6 +13,7 @@ import { projectCommercialState } from 'src/engine/avora/commercial-state/commer
 import {
   type CommercialChange,
   isObservationTool,
+  RETRACTABLE_KINDS,
   withoutSource,
 } from 'src/engine/avora/commercial-state/commercial-state.types';
 import { AvoraSalesDecisionOutcomeEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision-outcome.entity';
@@ -301,9 +302,7 @@ export class CommercialStateStore {
     return (
       isDefined(target) &&
       (isObservationTool(target.kind) ||
-        (actor.startsWith('human:') &&
-          (target.kind.startsWith('set_') ||
-            ['reply_received', 'opted_out'].includes(target.kind))))
+        (actor.startsWith('human:') && RETRACTABLE_KINDS.includes(target.kind)))
     );
   }
 

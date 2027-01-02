@@ -346,6 +346,13 @@ describeWithDatabase('CommercialStateStore on Postgres', () => {
         await store.record(key, [decided('retract', null, '09:00', { supersedesId: decision })]),
       ).toMatchObject([{ status: 'recorded' }]);
       expect(await stateOf(key)).toMatchObject({ resolution: 'unanswered' });
+
+      const [{ id: restriction }] = await store.record(key, [
+        decided('add_contact_restriction', 'no_calls', '10:00'),
+      ]);
+
+      await store.record(key, [decided('retract', null, '10:30', { supersedesId: restriction })]);
+      expect(await stateOf(key)).toMatchObject({ contactRestrictions: [] });
     });
   });
 

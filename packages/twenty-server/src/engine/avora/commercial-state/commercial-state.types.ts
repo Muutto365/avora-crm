@@ -62,6 +62,18 @@ export type ChangeKind =
   | 'reply_received'
   | 'opted_out';
 
+// What a person may take back beside an observation: what people said in its
+// place, and what this server concluded from an answer.
+export const RETRACTABLE_KINDS: readonly ChangeKind[] = [
+  'set_intent',
+  'set_resolution',
+  'add_contact_restriction',
+  'remove_contact_restriction',
+  'set_promise',
+  'reply_received',
+  'opted_out',
+];
+
 export const isObservationTool = (value: string): value is ObservationTool =>
   (OBSERVATION_TOOLS as readonly string[]).includes(value);
 
