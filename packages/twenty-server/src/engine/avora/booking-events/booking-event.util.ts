@@ -106,11 +106,14 @@ export type BookingEventName = (typeof BOOKING_EVENT_NAMES)[number];
 // a move and opened or saved the agreement).
 // A business's removal request is a lead too: it asks for an inspection
 // before any booking exists.
+// A partner company's move request is a lead as well: it waits for staff to
+// accept it, and the person moved is not the customer.
 // A person can close an open lead without a booking, and open it again.
 export const LEAD_EVENT_NAMES = [
   'agreement_opened',
   'quote_saved',
   'b2b_requested',
+  'partner_requested',
   'closed',
   'reopened',
 ] as const;
@@ -129,6 +132,12 @@ export type LeadReference = {
   tenantId: string;
   module: BookingModule;
   leadId: string;
+};
+
+export type CompanyReference = {
+  reference: string;
+  tenantId: string;
+  companyId: string;
 };
 
 export type BookingEvent = {
@@ -151,6 +160,10 @@ export type LeadEvent = {
   lead: LeadReference;
   // Of a closed lead, when the event gives one this server knows.
   outcome?: LeadOutcome;
+  // A partner company's request, of which the person moved is not the customer.
+  isPartnerRequest: boolean;
+  // The CRM company that is the customer, where the event names it.
+  customer?: CompanyReference;
   occurredAt: string;
   actor: string;
 };
@@ -170,6 +183,8 @@ const BOOKING_REFERENCE_PATTERN =
 // A lead's id is a random UUID, never anything derived from a person.
 const LEAD_REFERENCE_PATTERN =
   /^booking:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):lead\/(moving|removal)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+const COMPANY_REFERENCE_PATTERN =
+  /^crm:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):company\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const ACTOR_PATTERN = /^(human|agent|system):[A-Za-z0-9._/-]{1,200}$/;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -213,6 +228,14 @@ export const parseLeadReference = (value: unknown): LeadReference | undefined =>
     module: match[2] as BookingModule,
     leadId: match[3],
   };
+};
+
+export const parseCompanyReference = (value: unknown): CompanyReference | undefined => {
+  const match = typeof value === 'string' ? COMPANY_REFERENCE_PATTERN.exec(value) : null;
+
+  return match === null
+    ? undefined
+    : { reference: match[0], tenantId: match[1], companyId: match[2] };
 };
 
 const isBookingEventName = (value: string): value is BookingEventName =>
@@ -276,9 +299,29 @@ const parseLeadEvent = (
       ? data.outcome
       : undefined;
 
+  // Read strictly: taken for an ordinary lead's, the person moved would become
+  // the customer.
+  if (isDefined(data.partner_request) && typeof data.partner_request !== 'boolean') {
+    return { kind: 'invalid', reason: 'partner_request' };
+  }
+
+  const customer = name === 'partner_requested' ? parseCompanyReference(data.customer) : undefined;
+
+  if (name === 'partner_requested' && customer?.tenantId !== lead.tenantId) {
+    return { kind: 'invalid', reason: 'customer' };
+  }
+
   return {
     kind: 'lead',
-    event: { id, name, lead, ...(isDefined(outcome) ? { outcome } : {}), ...occurrence },
+    event: {
+      id,
+      name,
+      lead,
+      isPartnerRequest: name === 'partner_requested' || data.partner_request === true,
+      ...(isDefined(outcome) ? { outcome } : {}),
+      ...(isDefined(customer) ? { customer } : {}),
+      ...occurrence,
+    },
   };
 };
 
@@ -394,6 +437,7 @@ export const NOTE_TITLE_FOR_LEAD_EVENT: Record<LeadEventName, string> = {
   agreement_opened: 'Agreement opened',
   quote_saved: 'Quote saved',
   b2b_requested: 'Business removal request',
+  partner_requested: 'Partner move request',
   closed: 'Lead closed',
   reopened: 'Lead reopened',
 };
@@ -404,6 +448,8 @@ export const CLOSING_NOTE_TITLE = 'Closing note';
 // A business request needs a person to contact the business and arrange the
 // inspection: a stage the pipeline already uses for work waiting on a call.
 export const BUSINESS_REQUEST_OPEN_STAGE = 'FOLLOW_UP';
+// A partner's request waits for staff to accept or decline it.
+export const PARTNER_REQUEST_OPEN_STAGE = 'MANUAL_REVIEW';
 // A lead closed as lost, or a business request declined or cancelled.
 export const LEAD_CLOSED_STAGE = 'LOST';
 // The stage of a deal that is won; closing its lead never takes it back.

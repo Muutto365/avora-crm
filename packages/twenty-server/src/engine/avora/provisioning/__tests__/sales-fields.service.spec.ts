@@ -4,6 +4,7 @@ import { STANDARD_OBJECTS } from 'twenty-shared/metadata';
 import { FieldMetadataType } from 'twenty-shared/types';
 
 import {
+  PARTNER_REQUEST_FIELDS,
   SALES_FIELDS,
   SalesFieldsService,
 } from 'src/engine/avora/provisioning/sales-fields.service';
@@ -11,6 +12,7 @@ import {
 const WORKSPACE_ID = '20202020-1111-4222-8333-444455556666';
 const COMPANY_ID = 'company-object';
 const PERSON_ID = 'person-object';
+const OPPORTUNITY_ID = 'opportunity-object';
 
 type Option = { id?: string; value: string; label: string; position: number };
 type StoredField = {
@@ -58,6 +60,7 @@ const setUp = (initial: StoredField[] = []) => {
           byUniversalIdentifier: {
             [STANDARD_OBJECTS.company.universalIdentifier]: { id: COMPANY_ID },
             [STANDARD_OBJECTS.person.universalIdentifier]: { id: PERSON_ID },
+            [STANDARD_OBJECTS.opportunity.universalIdentifier]: { id: OPPORTUNITY_ID },
           },
         },
         flatFieldMetadataMaps: {
@@ -70,7 +73,8 @@ const setUp = (initial: StoredField[] = []) => {
   );
 
   return {
-    ensure: () => service.ensureForWorkspace(WORKSPACE_ID),
+    ensure: (wanted?: typeof PARTNER_REQUEST_FIELDS) =>
+      service.ensureForWorkspace(WORKSPACE_ID, wanted),
     field: (objectMetadataId: string, name: string) =>
       fields.filter(
         (field) =>
@@ -106,6 +110,26 @@ describe('SalesFieldsService', () => {
       'CUSTOMER',
       'DISQUALIFIED',
       'DO_NOT_CONTACT',
+    ]);
+  });
+
+  it('adds the field of partner requests only when asked for it', async () => {
+    const { ensure, field, fields } = setUp();
+
+    await ensure();
+    expect(field(OPPORTUNITY_ID, 'partnerRequest')).toEqual([]);
+
+    const before = fields.length;
+
+    await ensure(PARTNER_REQUEST_FIELDS);
+    await ensure(PARTNER_REQUEST_FIELDS);
+    expect(fields).toHaveLength(before + 1);
+    expect(field(OPPORTUNITY_ID, 'partnerRequest')).toEqual([
+      expect.objectContaining({
+        type: FieldMetadataType.BOOLEAN,
+        defaultValue: false,
+        isUIEditable: false,
+      }),
     ]);
   });
 
