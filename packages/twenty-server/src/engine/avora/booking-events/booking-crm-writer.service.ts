@@ -37,10 +37,10 @@ import {
 } from 'src/engine/avora/booking-events/booking-event.util';
 import {
   newestStageMarker,
-  parseStageBeforeWinning,
+  parseStageBeforeBooking,
   parseStageMarker,
   stageBeforeClosingLine,
-  stageBeforeWinningLine,
+  stageBeforeBookingLine,
   type StageMarker,
   stageNotAvailableLine,
   stageSetLine,
@@ -761,7 +761,8 @@ export class BookingCrmWriterService {
       : result;
   }
 
-  // A move whose only booking ended is not won, though a lead of it is open.
+  // A move whose only booking ended is not won, though a lead of it is open;
+  // nor does it wait for the review of that booking.
   // After the event's own note: of two bookings that end at once, the later
   // one to ask then sees that both have.
   private async reopenUnbookedMove(
@@ -773,10 +774,11 @@ export class BookingCrmWriterService {
     const opportunity = await this.findOpportunity(opportunityId);
 
     if (
-      opportunity?.stage !== WON_STAGE ||
+      !isDefined(opportunity) ||
       isDefined(opportunity.deletedAt) ||
-      // Not won by a booking, or won back by a person since.
-      (await this.previousBookingStage(opportunityId))?.stage !== WON_STAGE ||
+      ![WON_STAGE, BOOKING_REVIEW_STAGE].includes(opportunity.stage) ||
+      // Not set by a booking, or by a person since.
+      (await this.previousBookingStage(opportunityId))?.stage !== opportunity.stage ||
       (await this.hasNote(noteId))
     ) {
       return false;
@@ -798,14 +800,14 @@ export class BookingCrmWriterService {
 
     const others = [...statuses.values()].map((status) => stageForStatus(status ?? null));
 
-    if (others.includes(WON_STAGE)) {
+    // What another booking is, if there is one: a win, or waiting for staff.
+    const stage =
+      [WON_STAGE, BOOKING_REVIEW_STAGE].find((booked) => others.includes(booked)) ??
+      this.stageBeforeBooking(notes);
+
+    if (stage === opportunity.stage) {
       return false;
     }
-
-    // Another booking that waits for staff must not be lost from sight.
-    const stage = others.includes(BOOKING_REVIEW_STAGE)
-      ? BOOKING_REVIEW_STAGE
-      : this.stageBeforeWinning(notes);
 
     return this.tryWithStage(stage, (stageField) =>
       this.workspaceOrmManager.runInWorkspaceTransaction(async (transactionScope) => {
@@ -814,7 +816,7 @@ export class BookingCrmWriterService {
             .getRepository<OpportunityWorkspaceEntity>('opportunity', {
               shouldBypassPermissionChecks: true,
             })
-            .update({ id: opportunityId, stage: WON_STAGE }, stageField);
+            .update({ id: opportunityId, stage: opportunity.stage }, stageField);
 
           if (affected === 0) {
             throw new Error('The opportunity was moved while its booking was being ended');
@@ -827,13 +829,13 @@ export class BookingCrmWriterService {
             noteId,
             noteTitle: MOVE_REOPENED_NOTE_TITLE,
             noteBody: (stageLine) =>
-              ['No booking of this move is left, and it is still open.', stageLine]
+              ['The booking this stage came from ended, and the move is still open.', stageLine]
                 .filter(isDefined)
                 .join('\n'),
           },
           isDefined(stageField.stage)
             ? stageSetLine(stage)
-            : stageNotAvailableLine(stage, WON_STAGE),
+            : stageNotAvailableLine(stage, opportunity.stage),
           {
             notes: transactionScope.getRepository<NoteWorkspaceEntity>('note', {
               shouldBypassPermissionChecks: true,
@@ -847,10 +849,10 @@ export class BookingCrmWriterService {
     );
   }
 
-  // As the note that won it tells, or else the last open one before it.
-  private stageBeforeWinning(notes: { markdown: string }[]): string {
+  // As the note of the booking tells, or else the last open one before it.
+  private stageBeforeBooking(notes: { markdown: string }[]): string {
     for (const { markdown } of notes) {
-      const stage = parseStageBeforeWinning(markdown) ?? parseStageMarker(markdown)?.stage;
+      const stage = parseStageBeforeBooking(markdown) ?? parseStageMarker(markdown)?.stage;
 
       if (isDefined(stage) && isOpenStage(stage)) {
         return stage;
@@ -1375,7 +1377,7 @@ export class BookingCrmWriterService {
     } else {
       const change = isDefined(write.decision)
         ? await this.decisionStageChange(write, write.decision, existing.stage)
-        : await this.eventStageChange(write, existing.stage);
+        : await this.eventStageChange(write, existing);
 
       stageLine = change.line;
 
@@ -1421,27 +1423,36 @@ export class BookingCrmWriterService {
 
   private async eventStageChange(
     write: OpportunityWrite,
-    currentStage: string,
+    { stage: currentStage, updatedAt }: OpportunityWorkspaceEntity,
   ): Promise<StageChange> {
+    // The record was last changed when somebody gave it up, or later: what the
+    // customer did after that is new for certain.
+    const isNewActivity =
+      isDefined(write.joined) &&
+      Date.parse(write.joined.occurredAt) > new Date(updatedAt).getTime();
     const { opportunityId, stage } = write;
 
     if (!isDefined(stage) || (await write.keepsStage?.(currentStage))) {
       return {};
     }
 
+    // A person gave it up, unless the last event closed it.
     if (
       write.reopensLost === true &&
       currentStage === LEAD_CLOSED_STAGE &&
-      !(await this.hasNote(write.noteId))
+      (await this.previousBookingStage(opportunityId))?.stage !== LEAD_CLOSED_STAGE
     ) {
-      return { stage, line: stageSetLine(stage) };
+      return isNewActivity && !(await this.hasNote(write.noteId))
+        ? { stage, line: stageSetLine(stage) }
+        : {};
     }
 
     const change = await this.bookingStageChange(opportunityId, stage, currentStage);
 
-    // Of a move only: it can outlive the booking that won it.
-    return isDefined(write.keepsStage) && change.stage === WON_STAGE
-      ? { ...change, line: `${change.line}\n${stageBeforeWinningLine(currentStage)}` }
+    // Of a move only: it can outlive its booking.
+    return isDefined(write.keepsStage) &&
+      (change.stage === WON_STAGE || change.stage === BOOKING_REVIEW_STAGE)
+      ? { ...change, line: `${change.line}\n${stageBeforeBookingLine(currentStage)}` }
       : change;
   }
 

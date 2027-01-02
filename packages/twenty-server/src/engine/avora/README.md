@@ -126,15 +126,16 @@ Directories:
     for people to close.
     - `data.opportunity_open: true` on a closing, or on a booking cancelled,
       dropped or not shown up for: something else of the move is open, and it is
-      not closed or lost. A note says so. Without another booking that won it
-      a won move is open again: in the stage it was won from, or in
-      `PRICE_SEEN`, or in `MANUAL_REVIEW` while another booking waits for
-      that. A stage that a person set since stays.
+      not closed or lost. A note says so. A move that was won, or waited
+      for review, by the booking that ended shows what its other booking is;
+      with none it is open again, in the stage before that booking or in
+      `PRICE_SEEN`. A stage that a person set since stays.
     - An older event of a booking that has ended leaves the stage to the event
       of its end.
     - A later lead whose first opportunity is in the trash gets its own. When
       people gave the sale up (`LOST`) and the customer goes on with a later
-      lead, it is opened again; claims, restrictions and the pause stay.
+      lead after that, it is opened again (not by an event from before the
+      record was last changed); claims, restrictions and the pause stay.
     - Date, name and amount follow the newest lead while they still are what
       an event wrote, as its notes tell. What a person changed stays, and so
       does an amount from before the notes told the price.

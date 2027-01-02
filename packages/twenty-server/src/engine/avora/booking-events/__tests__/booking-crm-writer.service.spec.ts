@@ -1916,6 +1916,80 @@ describe('BookingCrmWriterService and a move whose date was changed', () => {
       expect(stage()).toBe('MANUAL_REVIEW');
     });
 
+    it.each(ENDS)('goes back from a review there is nothing left of: %s', async (name, status) => {
+      for (const before of ['PRICE_SEEN', 'NEGOTIATION']) {
+        const { rootEvent, mine, stage, setStage } = beginMove();
+
+        await rootEvent();
+        setStage(before);
+        await mine('review_requested', 12, 'pending_review');
+        expect(stage()).toBe('MANUAL_REVIEW');
+        await mine(name, 13, status, true);
+        await mine(name, 13, status, true);
+        await mine('review_requested', 12, status);
+        expect(stage()).toBe(before);
+      }
+    });
+
+    it('goes back from both, when a review came before the win', async () => {
+      const { rootEvent, mine, stage, setStage } = beginMove();
+
+      await rootEvent();
+      setStage('NEGOTIATION');
+      await mine('review_requested', 11, 'pending_review');
+      await mine('confirmed', 12, 'confirmed');
+      await mine('cancelled', 13, 'cancelled', true);
+      expect(stage()).toBe('NEGOTIATION');
+    });
+
+    it('shows what its other booking is when a review ends', async () => {
+      const won = beginMove();
+
+      await won.rootEvent();
+      await won.mine('created', 11, 'confirmed');
+      await won.others('created', 12, 'confirmed');
+      await won.others('review_requested', 13, 'pending_review');
+      await won.others('cancelled', 14, 'cancelled', true);
+      expect(won.stage()).toBe('CUSTOMER');
+
+      const waiting = beginMove();
+
+      await waiting.rootEvent();
+      await waiting.mine('review_requested', 11, 'pending_review');
+      await waiting.others('review_requested', 12, 'pending_review');
+      await waiting.mine('cancelled', 13, 'cancelled', true);
+      expect(waiting.stage()).toBe('MANUAL_REVIEW');
+      await waiting.others('cancelled', 14, 'cancelled', true);
+      expect(waiting.stage()).toBe('PRICE_SEEN');
+    });
+
+    it('stays in a review that a person set', async () => {
+      const before = beginMove();
+
+      await before.rootEvent();
+      before.setStage('MANUAL_REVIEW');
+      await before.mine('cancelled', 13, 'cancelled', true);
+      expect(before.stage()).toBe('MANUAL_REVIEW');
+
+      const after = beginMove();
+
+      await after.rootEvent();
+      await after.mine('created', 12, 'confirmed');
+      after.setStage('MANUAL_REVIEW');
+      await after.mine('cancelled', 13, 'cancelled', true);
+      expect(after.stage()).toBe('MANUAL_REVIEW');
+    });
+
+    it('keeps the stage a person set after the review', async () => {
+      const { rootEvent, mine, stage, setStage } = beginMove();
+
+      await rootEvent();
+      await mine('review_requested', 12, 'pending_review');
+      setStage('NEGOTIATION');
+      await mine('cancelled', 13, 'cancelled', true);
+      expect(stage()).toBe('NEGOTIATION');
+    });
+
     it('can be won again', async () => {
       const { rootEvent, mine, others, stage } = beginMove();
 
@@ -2023,7 +2097,11 @@ describe('BookingCrmWriterService and a move whose date was changed', () => {
   it('is open again when the customer goes on after a person gave it up', async () => {
     const { rootEvent, continued, records, stage } = begin();
     const giveUp = () =>
-      records.set(LEAD_OPPORTUNITY_ID, { ...records.get(LEAD_OPPORTUNITY_ID), stage: 'LOST' });
+      records.set(LEAD_OPPORTUNITY_ID, {
+        ...records.get(LEAD_OPPORTUNITY_ID),
+        stage: 'LOST',
+        updatedAt: '2026-12-14T08:00:00.000Z',
+      });
 
     await rootEvent();
     await continued('agreement_opened', 11);
@@ -2032,6 +2110,51 @@ describe('BookingCrmWriterService and a move whose date was changed', () => {
     await continued('agreement_opened', 11);
     expect(stage()).toBe('LOST');
     await continued('agreement_opened', 12);
+    expect(stage()).toBe('PRICE_SEEN');
+  });
+
+  it('stays given up when what the customer did before that arrives late', async () => {
+    for (const name of ['agreement_opened', 'quote_saved'] as const) {
+      const { rootEvent, writer, records, stage } = begin();
+
+      await rootEvent();
+      records.set(LEAD_OPPORTUNITY_ID, {
+        ...records.get(LEAD_OPPORTUNITY_ID),
+        stage: 'LOST',
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      });
+
+      const at = (occurredAt: string, suffix: number) =>
+        writer.writeLead(
+          WORKSPACE_ID,
+          { ...continuedEvent(name, suffix), occurredAt },
+          continuedView(),
+        );
+
+      await at('2026-12-20T09:59:59Z', 11);
+      await at('2026-12-20T09:59:59Z', 11);
+      await at('2026-12-20T10:00:00Z', 12);
+      expect(stage()).toBe('LOST');
+      await at('2026-12-20T10:00:01Z', 13);
+      expect(stage()).not.toBe('LOST');
+    }
+  });
+
+  it('is open again when a closing that was heard of late had closed it', async () => {
+    const { rootEvent, writer, continued, records, stage } = begin();
+
+    await rootEvent();
+    await writer.writeLead(
+      WORKSPACE_ID,
+      { ...leadEvent('closed', id(20)), opportunityLead: root, outcome: 'lost' },
+      makeLeadView({ status: 'closed' }),
+    );
+    records.set(LEAD_OPPORTUNITY_ID, {
+      ...records.get(LEAD_OPPORTUNITY_ID),
+      updatedAt: '2026-12-20T10:00:00.000Z',
+    });
+    expect(stage()).toBe('LOST');
+    await continued('agreement_opened', 11);
     expect(stage()).toBe('PRICE_SEEN');
   });
 
