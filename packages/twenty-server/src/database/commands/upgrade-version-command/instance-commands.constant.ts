@@ -163,6 +163,7 @@ import { MakeUserEmailCaseInsensitiveFastInstanceCommand } from 'src/database/co
 import { BackfillMissingPageLayoutWidgetPositionsSlowInstanceCommand } from 'src/database/commands/upgrade-version-command/2-37/2-37-instance-command-slow-1787838153752-backfill-missing-page-layout-widget-positions';
 import { AddAvoraIdentityBindingAndWorkspaceTenantIdFastInstanceCommand } from 'src/database/commands/upgrade-version-command/2-37/2-37-instance-command-fast-1796675125216-add-avora-identity-binding-and-workspace-tenant-id';
 import { AddAvoraOpportunityCommercialStateFastInstanceCommand } from 'src/database/commands/upgrade-version-command/2-37/2-37-instance-command-fast-1798888781609-add-avora-opportunity-commercial-state';
+import { AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand } from 'src/database/commands/upgrade-version-command/2-37/2-37-instance-command-fast-1798891638060-add-avora-sales-experiments-and-decisions';
 
 export const INSTANCE_COMMANDS = [
   AddViewFieldGroupIdIndexOnViewFieldFastInstanceCommand,
@@ -328,4 +329,5 @@ export const INSTANCE_COMMANDS = [
   BackfillMissingPageLayoutWidgetPositionsSlowInstanceCommand,
   AddAvoraIdentityBindingAndWorkspaceTenantIdFastInstanceCommand,
   AddAvoraOpportunityCommercialStateFastInstanceCommand,
+  AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand,
 ];

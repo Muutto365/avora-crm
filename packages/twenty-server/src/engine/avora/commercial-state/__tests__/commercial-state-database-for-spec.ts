@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { DataSource, type DataSourceOptions } from 'typeorm';
 
 import { AddAvoraOpportunityCommercialStateFastInstanceCommand } from 'src/database/commands/upgrade-version-command/2-37/2-37-instance-command-fast-1798888781609-add-avora-opportunity-commercial-state';
+import { AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand } from 'src/database/commands/upgrade-version-command/2-37/2-37-instance-command-fast-1798891638060-add-avora-sales-experiments-and-decisions';
 
 const DATABASE_URL = process.env.PG_DATABASE_URL;
 
@@ -62,7 +63,14 @@ export const migrate = async (
   const queryRunner = dataSource.createQueryRunner();
 
   try {
-    await new AddAvoraOpportunityCommercialStateFastInstanceCommand()[direction](queryRunner);
+    const commands = [
+      new AddAvoraOpportunityCommercialStateFastInstanceCommand(),
+      new AddAvoraSalesExperimentsAndDecisionsFastInstanceCommand(),
+    ];
+
+    for (const command of direction === 'up' ? commands : commands.reverse()) {
+      await command[direction](queryRunner);
+    }
   } finally {
     await queryRunner.release();
   }
