@@ -31,6 +31,7 @@ import { AvoraSalesAssignmentEntity } from 'src/engine/avora/sales-decisions/avo
 import { AvoraSalesDecisionOutcomeEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision-outcome.entity';
 import { AvoraSalesDecisionEntity } from 'src/engine/avora/sales-decisions/avora-sales-decision.entity';
 import { AvoraSalesExperimentEntity } from 'src/engine/avora/sales-decisions/avora-sales-experiment.entity';
+import { drawAssignment } from 'src/engine/avora/sales-decisions/assignment.util';
 import { DISPATCH_POLICY_VERSION } from 'src/engine/avora/sales-decisions/dispatch-policy.util';
 import { type MessageEvent } from 'src/engine/avora/sales-decisions/message-event.util';
 import { SalesMessagesService } from 'src/engine/avora/sales-decisions/sales-messages.service';
@@ -341,17 +342,18 @@ describeWithDatabase('SalesStore on Postgres', () => {
         key.opportunityId = next.opportunityId;
       }
 
+      // The newest of the two is not the one that counts.
+      await database.dataSource.query(
+        `UPDATE "core"."avoraSalesAssignment" SET "assignedAt" = "assignedAt" + interval '1 hour'
+         WHERE "opportunityId" = $1 AND "arm" = 'treatment'`,
+        [key.opportunityId],
+      );
       await expect(decide(key, { kind: 'scout_sms' })).rejects.toMatchObject({
         message: 'not_in_treatment',
       });
 
       // Over: nothing is compared with that group any more.
       await store.setEnrolling({ workspaceId, key: other.key, version: 1 }, false);
-      await database.dataSource.query(
-        `UPDATE "core"."avoraSalesAssignment" SET "assignedAt" = now()
-         WHERE "opportunityId" = $1 AND "arm" = 'treatment'`,
-        [key.opportunityId],
-      );
       await expect(decide(key, { kind: 'scout_sms' })).resolves.toMatchObject({ action: 'SEND' });
     }, 30_000);
 
@@ -587,17 +589,18 @@ describeWithDatabase('SalesStore on Postgres', () => {
     });
 
     it('stores the share of treatment for a control unit too', async () => {
-      await define();
+      const version = await define();
+      const experiment = { key: 'scout_question', version, controlProbability: 0.2, variants: ['x'] };
+      const control = Array.from({ length: 500 }, () => randomUUID()).find(
+        (id) => drawAssignment(experiment, id).arm === 'control',
+      );
 
-      for (;;) {
-        const assignment = await assign(randomUUID());
-
-        if (assignment?.arm === 'control') {
-          expect(assignment).toMatchObject({ probability: 0.8, variant: null });
-          break;
-        }
-      }
-    }, 30_000);
+      expect(await assign(control!)).toMatchObject({
+        arm: 'control',
+        probability: 0.8,
+        variant: null,
+      });
+    });
 
     it('refuses to change a version, and uses a new one for those who come after', async () => {
       const version = await define();
